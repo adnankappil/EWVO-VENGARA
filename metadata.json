@@ -1,0 +1,6 @@
+{
+  "name": "EWVO Vengara — Premium Bridal Rentals",
+  "description": "EWVO Vengara is a premium bridal rental boutique in Vengara, Malappuram offering bridal rentals, ornaments, signature Khaz ensembles, bridal makeover artistry, lookbook albums, showroom hours, and location details.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

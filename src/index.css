@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  --color-porcelain: #faf9f6;
+  --color-mist: #f2f0ec;
+  --color-hairline: #e4dfd5;
+  --color-espresso: #141210;
+  --color-charcoal: #221e1a;
+  --color-gold: #b88628;
+  --color-gold-deep: #8f6517;
+  --color-gold-bright: #e3b95b;
+  --color-ink: #1c1917;
+  --color-ink-muted: #5e564e;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #141210;
+    color: var(--color-ink);
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-serif);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* First: EWVO arrives cleanly */
+@keyframes ewvoRise {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.96);
+    letter-spacing: 0.24em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    letter-spacing: 0.18em;
+  }
+}
+
+/* Second: PREMIUM BRIDAL RENTALS swings into place like a hanging gold plaque */
+@keyframes ewvoSwingIn {
+  0% {
+    opacity: 0;
+    transform: perspective(700px) rotateX(-68deg) rotateZ(-6deg) translateY(-8px);
+  }
+  32% {
+    opacity: 1;
+    transform: perspective(700px) rotateX(18deg) rotateZ(4.5deg) translateY(0);
+  }
+  54% {
+    transform: perspective(700px) rotateX(-11deg) rotateZ(-3deg);
+  }
+  74% {
+    transform: perspective(700px) rotateX(6deg) rotateZ(1.6deg);
+  }
+  88% {
+    transform: perspective(700px) rotateX(-3deg) rotateZ(-0.7deg);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(700px) rotateX(0deg) rotateZ(0deg) translateY(0);
+  }
+}
+
+@keyframes ewvoShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(7px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}
+
+@keyframes ewvoPanelIn {
+  0% {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-ewvo-rise {
+  animation: ewvoRise 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ewvo-swing {
+  opacity: 0;
+  transform-origin: top center;
+  animation: ewvoSwingIn 1.55s cubic-bezier(0.22, 1, 0.36, 1) 0.85s forwards;
+}
+
+.animate-ewvo-shake {
+  animation: ewvoShake 0.38s ease-in-out;
+}
+
+.animate-ewvo-panel {
+  animation: ewvoPanelIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ewvo-rise,
+  .animate-ewvo-swing,
+  .animate-ewvo-shake,
+  .animate-ewvo-panel {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}

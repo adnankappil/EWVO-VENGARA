@@ -1,0 +1,1324 @@
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  Check,
+  Delete,
+  Lock,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  ADMIN_PASSCODE,
+  DEFAULT_SITE_CONTENT,
+  VISUAL_PRESET_OPTIONS,
+  type AlbumItem,
+  type MakeoverPackage,
+  type SimpleCatalogItem,
+  type SiteContent,
+  type VisualVariant,
+} from '../data/boutiqueData';
+import { EditorialVisual } from './EditorialVisual';
+
+interface AdminPanelProps {
+  open: boolean;
+  unlocked: boolean;
+  content: SiteContent;
+  onUnlock: () => void;
+  onLock: () => void;
+  onClose: () => void;
+  onSaveContent: (next: SiteContent) => boolean;
+}
+
+type AdminTab = 'albums' | 'rentals' | 'ornaments' | 'khaz-makeover' | 'about';
+type CatalogListKey = 'rentalItems' | 'ornamentItems' | 'khazItems';
+
+const ALBUM_CATEGORIES: AlbumItem['category'][] = [
+  'Boutique',
+  'Bridal',
+  'Ornaments',
+  'Khaz Makeover',
+];
+
+function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const maxSide = 960;
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          if (width >= height) {
+            height = Math.round((height * maxSide) / width);
+            width = maxSide;
+          } else {
+            width = Math.round((width * maxSide) / height);
+            height = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function AdminPanel({
+  open,
+  unlocked,
+  content,
+  onUnlock,
+  onLock,
+  onClose,
+  onSaveContent,
+}: AdminPanelProps) {
+  const [pin, setPin] = useState('');
+  const [pinError, setPinError] = useState(false);
+  const [tab, setTab] = useState<AdminTab>('albums');
+  const [draft, setDraft] = useState<SiteContent>(content);
+  const [saveNotice, setSaveNotice] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
+  const draftRef = useRef<SiteContent>(content);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      draftRef.current = content;
+      setDraft(content);
+      setSaveNotice('');
+      setSaveError('');
+      setConfirmReset(false);
+    }
+    wasOpenRef.current = open;
+  }, [open, content]);
+
+  const showNotice = (msg: string) => {
+    setSaveNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setSaveNotice(''), 2000);
+  };
+
+  // Persist every change immediately so deletions/edits are never lost
+  const commitDraft = (
+    updater: SiteContent | ((prev: SiteContent) => SiteContent),
+    notice = 'Saved'
+  ) => {
+    const next = typeof updater === 'function' ? updater(draftRef.current) : updater;
+    draftRef.current = next;
+    setDraft(next);
+    const ok = onSaveContent(next);
+    if (ok) {
+      setSaveError('');
+      showNotice(notice);
+    } else {
+      setSaveError('Storage full. Remove large photos or use image URLs instead.');
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (!unlocked) {
+        if (/^[0-9]$/.test(e.key)) {
+          handleDigit(e.key);
+        } else if (e.key === 'Backspace') {
+          setPin((prev) => prev.slice(0, -1));
+          setPinError(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  if (!open) return null;
+
+  const handleDigit = (digit: string) => {
+    if (pin.length >= 4) return;
+    const nextPin = pin + digit;
+    setPin(nextPin);
+    setPinError(false);
+
+    if (nextPin.length === 4) {
+      if (nextPin === ADMIN_PASSCODE) {
+        window.setTimeout(() => {
+          setPin('');
+          onUnlock();
+        }, 120);
+      } else {
+        setPinError(true);
+        window.setTimeout(() => {
+          setPin('');
+          setPinError(false);
+        }, 550);
+      }
+    }
+  };
+
+  const handleSave = () => {
+    setSaveError('');
+    const ok = onSaveContent(draft);
+    if (ok) {
+      showNotice('All changes saved');
+    } else {
+      setSaveError('Storage full. Remove large photos or use image URLs instead.');
+    }
+  };
+
+  const handleReset = () => {
+    commitDraft(DEFAULT_SITE_CONTENT, 'Restored default content');
+    setConfirmReset(false);
+    setEditingId(null);
+  };
+
+  // --- Albums CRUD ---
+  const handleAddAlbum = () => {
+    const newAlbum: AlbumItem = {
+      id: `alb-${Date.now()}`,
+      title: 'New Album',
+      category: 'Bridal',
+      season: 'New Collection',
+      description: 'Describe this bridal look or showroom moment.',
+      visual: 'photo-facade',
+    };
+    commitDraft((prev) => ({ ...prev, albums: [newAlbum, ...prev.albums] }), 'Album added & saved');
+    setEditingId(newAlbum.id);
+  };
+
+  const updateAlbum = (id: string, patch: Partial<AlbumItem>) => {
+    commitDraft((prev) => ({
+      ...prev,
+      albums: prev.albums.map((alb) => (alb.id === id ? { ...alb, ...patch } : alb)),
+    }));
+  };
+
+  const deleteAlbum = (id: string) => {
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        albums: prev.albums.filter((alb) => alb.id !== id),
+      }),
+      'Album deleted & saved'
+    );
+    if (editingId === id) setEditingId(null);
+  };
+
+  const handleFileUpload = async (
+    e: ChangeEvent<HTMLInputElement>,
+    onDone: (dataUrl: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setSaveError('Please select a valid image file.');
+      return;
+    }
+    try {
+      setSaveError('');
+      const dataUrl = await compressImageToDataUrl(file);
+      onDone(dataUrl);
+    } catch {
+      setSaveError('Could not process that image file.');
+    }
+    e.target.value = '';
+  };
+
+  // --- Rentals / Ornaments / Khaz Bridal Looks CRUD ---
+  const handleAddCatalogItem = (listKey: CatalogListKey, defaultCategory: string) => {
+    const newItem: SimpleCatalogItem = {
+      id: `${listKey}-${Date.now()}`,
+      title: 'New Item',
+      category: defaultCategory,
+      price: '₹0',
+      detail: 'Add short details here',
+      visual:
+        listKey === 'ornamentItems'
+          ? 'plate-ornament-choker'
+          : listKey === 'khazItems'
+            ? 'plate-khaz-royal'
+            : 'photo-ivory-gown',
+    };
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        [listKey]: [newItem, ...prev[listKey]],
+      }),
+      'Item added & saved'
+    );
+    setEditingId(newItem.id);
+  };
+
+  const updateCatalogItem = (
+    listKey: CatalogListKey,
+    id: string,
+    patch: Partial<SimpleCatalogItem>
+  ) => {
+    commitDraft((prev) => ({
+      ...prev,
+      [listKey]: prev[listKey].map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    }));
+  };
+
+  const deleteCatalogItem = (listKey: CatalogListKey, id: string) => {
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        [listKey]: prev[listKey].filter((item) => item.id !== id),
+      }),
+      'Item deleted & saved'
+    );
+    if (editingId === id) setEditingId(null);
+  };
+
+  // --- Khaz Makeover Services CRUD ---
+  const handleAddService = () => {
+    const newService: MakeoverPackage = {
+      id: `ms-${Date.now()}`,
+      name: 'New Makeover Package',
+      duration: '2 hrs',
+      price: '₹0',
+      note: 'Describe inclusions here',
+    };
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        makeoverServices: [newService, ...prev.makeoverServices],
+      }),
+      'Service added & saved'
+    );
+    setEditingId(newService.id);
+  };
+
+  const updateService = (id: string, patch: Partial<MakeoverPackage>) => {
+    commitDraft((prev) => ({
+      ...prev,
+      makeoverServices: prev.makeoverServices.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+    }));
+  };
+
+  const deleteService = (id: string) => {
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        makeoverServices: prev.makeoverServices.filter((s) => s.id !== id),
+      }),
+      'Service deleted & saved'
+    );
+    if (editingId === id) setEditingId(null);
+  };
+
+  // Locked state: 4-digit passcode keypad
+  if (!unlocked) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Admin passcode lock"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#141210]/80 p-4 backdrop-blur-sm"
+        onClick={onClose}
+      >
+        <div
+          className={`w-full max-w-xs border border-[#E3B95B]/30 bg-[#1B1815] p-6 text-[#FAF9F6] shadow-2xl ${
+            pinError ? 'animate-ewvo-shake border-[#DC2626]' : ''
+          }`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-medium tracking-[0.14em] uppercase text-[#E3B95B]">
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Admin Access</span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close admin lock"
+              className="inline-flex h-8 w-8 items-center justify-center text-white/60 hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <p className="mt-4 text-center font-serif text-2xl text-[#FAF9F6]">Enter Passcode</p>
+
+          <div className="my-5 flex items-center justify-center gap-4" aria-live="polite">
+            {[0, 1, 2, 3].map((idx) => (
+              <span
+                key={idx}
+                className={`h-3.5 w-3.5 rounded-full border transition-colors ${
+                  pin.length > idx
+                    ? pinError
+                      ? 'border-[#EF4444] bg-[#EF4444]'
+                      : 'border-[#E3B95B] bg-[#E3B95B]'
+                    : 'border-white/30 bg-transparent'
+                }`}
+              />
+            ))}
+          </div>
+
+          {pinError && (
+            <p className="mb-3 text-center text-xs text-[#FCA5A5]">Incorrect code. Try again.</p>
+          )}
+
+          <div className="grid grid-cols-3 gap-2">
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((num) => (
+              <button
+                key={num}
+                type="button"
+                onClick={() => handleDigit(num)}
+                className="flex h-12 items-center justify-center border border-white/12 bg-white/5 text-lg font-medium tabular-nums transition-colors hover:border-[#E3B95B]/50 hover:bg-white/10 cursor-pointer"
+              >
+                {num}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setPin('');
+                setPinError(false);
+              }}
+              className="flex h-12 items-center justify-center text-xs uppercase tracking-wider text-white/60 hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDigit('0')}
+              className="flex h-12 items-center justify-center border border-white/12 bg-white/5 text-lg font-medium tabular-nums transition-colors hover:border-[#E3B95B]/50 hover:bg-white/10 cursor-pointer"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPin((prev) => prev.slice(0, -1));
+                setPinError(false);
+              }}
+              aria-label="Backspace"
+              className="flex h-12 items-center justify-center text-white/70 hover:text-white cursor-pointer"
+            >
+              <Delete className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const tabs: { id: AdminTab; label: string }[] = [
+    { id: 'albums', label: `Albums (${draft.albums.length})` },
+    { id: 'rentals', label: `Rentals (${draft.rentalItems.length})` },
+    { id: 'ornaments', label: `Ornaments (${draft.ornamentItems.length})` },
+    { id: 'khaz-makeover', label: 'Khaz Makeover' },
+    { id: 'about', label: 'About Us' },
+  ];
+
+  const renderCatalogEditor = (
+    listKey: CatalogListKey,
+    sectionKey: 'rentals' | 'ornaments',
+    addLabel: string,
+    defaultCategory: string
+  ) => (
+    <div className="space-y-6">
+      {/* Section Heading & Description */}
+      <div className="space-y-2 border-b border-[#E4DFD5] pb-5">
+        <p className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+          Section Intro
+        </p>
+        <input
+          type="text"
+          value={draft.sections[sectionKey].heading}
+          onChange={(e) =>
+            commitDraft((prev) => ({
+              ...prev,
+              sections: {
+                ...prev.sections,
+                [sectionKey]: { ...prev.sections[sectionKey], heading: e.target.value },
+              },
+            }))
+          }
+          className="w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm font-medium focus:border-[#141210] focus:outline-none"
+        />
+        <textarea
+          rows={2}
+          value={draft.sections[sectionKey].description}
+          onChange={(e) =>
+            commitDraft((prev) => ({
+              ...prev,
+              sections: {
+                ...prev.sections,
+                [sectionKey]: { ...prev.sections[sectionKey], description: e.target.value },
+              },
+            }))
+          }
+          className="w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-[#5E564E]">
+          Add, edit, upload photos for, or delete items.
+        </p>
+        <button
+          type="button"
+          onClick={() => handleAddCatalogItem(listKey, defaultCategory)}
+          className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#141210] px-4 text-xs font-medium text-[#FAF9F6] hover:bg-[#2E2924] cursor-pointer whitespace-nowrap"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          {addLabel}
+        </button>
+      </div>
+
+      {renderCatalogItemRows(listKey)}
+    </div>
+  );
+
+  const renderCatalogItemRows = (listKey: CatalogListKey) => (
+    <div className="divide-y divide-[#E4DFD5] border-y border-[#E4DFD5]">
+      {draft[listKey].map((item) => {
+        const isEditing = editingId === item.id;
+        return (
+          <div key={item.id} className="py-4">
+            <div className="flex items-start gap-4">
+              <div className="h-20 w-20 shrink-0 overflow-hidden border border-[#E4DFD5]">
+                <EditorialVisual
+                  variant={item.visual}
+                  imageUrl={item.imageUrl}
+                  alt={item.title}
+                  className="h-full w-full"
+                />
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <p className="text-xs text-[#6B6258] tabular-nums">
+                  {item.category} · {item.price}
+                </p>
+                <p className="truncate font-serif text-xl text-[#141210]">{item.title}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditingId(isEditing ? null : item.id)}
+                    className="text-xs font-medium text-[#8F6517] underline underline-offset-4 hover:text-[#141210] cursor-pointer"
+                  >
+                    {isEditing ? 'Done Editing' : 'Edit Item'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteCatalogItem(listKey, item.id)}
+                    className="inline-flex items-center gap-1 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {isEditing && (
+              <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#ECE7DD] pt-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">Title</label>
+                  <input
+                    type="text"
+                    value={item.title}
+                    onChange={(e) => updateCatalogItem(listKey, item.id, { title: e.target.value })}
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">Category</label>
+                  <input
+                    type="text"
+                    value={item.category}
+                    onChange={(e) =>
+                      updateCatalogItem(listKey, item.id, { category: e.target.value })
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">Price</label>
+                  <input
+                    type="text"
+                    value={item.price}
+                    onChange={(e) => updateCatalogItem(listKey, item.id, { price: e.target.value })}
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm tabular-nums focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">
+                    Default Frame Preset
+                  </label>
+                  <select
+                    value={item.visual}
+                    onChange={(e) =>
+                      updateCatalogItem(listKey, item.id, {
+                        visual: e.target.value as VisualVariant,
+                      })
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  >
+                    {VISUAL_PRESET_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#4A443D]">Detail</label>
+                  <input
+                    type="text"
+                    value={item.detail}
+                    onChange={(e) =>
+                      updateCatalogItem(listKey, item.id, { detail: e.target.value })
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#4A443D]">
+                    Custom Photo URL or Upload
+                  </label>
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <input
+                      type="url"
+                      value={item.imageUrl?.startsWith('data:') ? '' : item.imageUrl ?? ''}
+                      placeholder="Paste image URL or upload"
+                      onChange={(e) =>
+                        updateCatalogItem(listKey, item.id, {
+                          imageUrl: e.target.value.trim() || undefined,
+                        })
+                      }
+                      className="min-w-0 flex-1 border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                    <label className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#141210] bg-white px-3.5 text-xs font-medium text-[#141210] hover:bg-[#141210] hover:text-white cursor-pointer whitespace-nowrap">
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      Upload Photo
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) =>
+                          handleFileUpload(e, (dataUrl) =>
+                            updateCatalogItem(listKey, item.id, { imageUrl: dataUrl })
+                          )
+                        }
+                      />
+                    </label>
+                    {item.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => updateCatalogItem(listKey, item.id, { imageUrl: undefined })}
+                        className="min-h-[38px] px-3 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
+                      >
+                        Clear Photo
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  // Unlocked Admin Panel Editor
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="EWVO Admin Panel"
+      className="fixed inset-0 z-50 flex justify-end bg-[#141210]/70 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="flex h-full w-full max-w-3xl flex-col bg-[#FAF9F6] text-[#141210] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Top bar */}
+        <div className="flex items-center justify-between border-b border-[#E4DFD5] bg-[#141210] px-6 py-4 text-[#FAF9F6]">
+          <div className="flex items-center gap-2.5">
+            <Unlock className="h-4 w-4 text-[#E3B95B]" aria-hidden="true" />
+            <h2 className="font-serif text-2xl font-medium">Admin Panel</h2>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onLock}
+              className="inline-flex min-h-[36px] items-center gap-1.5 border border-white/20 px-3 text-xs text-white/85 hover:bg-white/10 cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              Lock
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close admin panel"
+              className="inline-flex h-9 w-9 items-center justify-center text-white/75 hover:text-white cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Tabs */}
+        <div className="flex overflow-x-auto border-b border-[#E4DFD5] bg-[#F2F0EC] px-4">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setTab(t.id);
+                setEditingId(null);
+              }}
+              className={`min-h-[46px] shrink-0 whitespace-nowrap px-4 text-xs font-medium tracking-wider uppercase transition-colors cursor-pointer ${
+                tab === t.id
+                  ? 'border-b-2 border-[#141210] bg-[#FAF9F6] text-[#141210]'
+                  : 'text-[#5E564E] hover:text-[#141210]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-6">
+          {saveError && (
+            <p className="mb-4 border border-[#9A3412]/30 bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#7F1D1D]">
+              {saveError}
+            </p>
+          )}
+
+          {tab === 'albums' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-[#5E564E]">
+                  Add, edit, upload photos for, or delete boutique albums.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleAddAlbum}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#141210] px-4 text-xs font-medium text-[#FAF9F6] hover:bg-[#2E2924] cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add Album
+                </button>
+              </div>
+
+              <div className="divide-y divide-[#E4DFD5] border-y border-[#E4DFD5]">
+                {draft.albums.map((album) => {
+                  const isEditing = editingId === album.id;
+                  return (
+                    <div key={album.id} className="py-4">
+                      <div className="flex items-start gap-4">
+                        <div className="h-20 w-24 shrink-0 overflow-hidden border border-[#E4DFD5]">
+                          <EditorialVisual
+                            variant={album.visual}
+                            imageUrl={album.imageUrl}
+                            alt={album.title}
+                            className="h-full w-full"
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs text-[#6B6258]">
+                            {album.category} · {album.season}
+                          </p>
+                          <p className="truncate font-serif text-xl text-[#141210]">{album.title}</p>
+                          <div className="mt-2 flex flex-wrap items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(isEditing ? null : album.id)}
+                              className="text-xs font-medium text-[#8F6517] underline underline-offset-4 hover:text-[#141210] cursor-pointer"
+                            >
+                              {isEditing ? 'Done Editing' : 'Edit Album'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteAlbum(album.id)}
+                              className="inline-flex items-center gap-1 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {isEditing && (
+                        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#ECE7DD] pt-4 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-xs font-medium text-[#4A443D]">
+                              Title
+                            </label>
+                            <input
+                              type="text"
+                              value={album.title}
+                              onChange={(e) => updateAlbum(album.id, { title: e.target.value })}
+                              className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-[#4A443D]">
+                              Category
+                            </label>
+                            <select
+                              value={album.category}
+                              onChange={(e) =>
+                                updateAlbum(album.id, {
+                                  category: e.target.value as AlbumItem['category'],
+                                })
+                              }
+                              className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                            >
+                              {ALBUM_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-[#4A443D]">
+                              Season / Subtitle
+                            </label>
+                            <input
+                              type="text"
+                              value={album.season}
+                              onChange={(e) => updateAlbum(album.id, { season: e.target.value })}
+                              className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-[#4A443D]">
+                              Default Frame Preset
+                            </label>
+                            <select
+                              value={album.visual}
+                              onChange={(e) =>
+                                updateAlbum(album.id, {
+                                  visual: e.target.value as VisualVariant,
+                                })
+                              }
+                              className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                            >
+                              {VISUAL_PRESET_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-medium text-[#4A443D]">
+                              Description
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={album.description}
+                              onChange={(e) =>
+                                updateAlbum(album.id, { description: e.target.value })
+                              }
+                              className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-medium text-[#4A443D]">
+                              Custom Photo URL or Upload
+                            </label>
+                            <div className="mt-1 flex flex-wrap gap-2">
+                              <input
+                                type="url"
+                                value={album.imageUrl?.startsWith('data:') ? '' : album.imageUrl ?? ''}
+                                placeholder="Paste image URL or upload below"
+                                onChange={(e) =>
+                                  updateAlbum(album.id, {
+                                    imageUrl: e.target.value.trim() || undefined,
+                                  })
+                                }
+                                className="min-w-0 flex-1 border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                              />
+                              <label className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#141210] bg-white px-3.5 text-xs font-medium text-[#141210] hover:bg-[#141210] hover:text-white cursor-pointer whitespace-nowrap">
+                                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                                Upload Photo
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) =>
+                                    handleFileUpload(e, (dataUrl) =>
+                                      updateAlbum(album.id, { imageUrl: dataUrl })
+                                    )
+                                  }
+                                />
+                              </label>
+                              {album.imageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateAlbum(album.id, { imageUrl: undefined })}
+                                  className="min-h-[38px] px-3 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
+                                >
+                                  Clear Photo
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === 'rentals' &&
+            renderCatalogEditor('rentalItems', 'rentals', 'Add Rental', 'Bridal')}
+
+          {tab === 'ornaments' &&
+            renderCatalogEditor('ornamentItems', 'ornaments', 'Add Ornament', 'Necklace')}
+
+          {tab === 'khaz-makeover' && (
+            <div className="space-y-8">
+              {/* Section Heading & Description */}
+              <div className="space-y-2 border-b border-[#E4DFD5] pb-5">
+                <p className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+                  Section Intro
+                </p>
+                <input
+                  type="text"
+                  value={draft.sections.khazMakeover.heading}
+                  onChange={(e) =>
+                    commitDraft((prev) => ({
+                      ...prev,
+                      sections: {
+                        ...prev.sections,
+                        khazMakeover: {
+                          ...prev.sections.khazMakeover,
+                          heading: e.target.value,
+                        },
+                      },
+                    }))
+                  }
+                  className="w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm font-medium focus:border-[#141210] focus:outline-none"
+                />
+                <textarea
+                  rows={2}
+                  value={draft.sections.khazMakeover.description}
+                  onChange={(e) =>
+                    commitDraft((prev) => ({
+                      ...prev,
+                      sections: {
+                        ...prev.sections,
+                        khazMakeover: {
+                          ...prev.sections.khazMakeover,
+                          description: e.target.value,
+                        },
+                      },
+                    }))
+                  }
+                  className="w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                />
+              </div>
+
+              {/* Makeover Services */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+                    Makeover Services ({draft.makeoverServices.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleAddService}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 bg-[#141210] px-4 text-xs font-medium text-[#FAF9F6] hover:bg-[#2E2924] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Add Service
+                  </button>
+                </div>
+
+                <div className="divide-y divide-[#E4DFD5] border-y border-[#E4DFD5]">
+                  {draft.makeoverServices.map((svc) => {
+                    const isEditing = editingId === svc.id;
+                    return (
+                      <div key={svc.id} className="py-4">
+                        <div className="flex items-start justify-between gap-4">
+                          <div>
+                            <p className="font-serif text-xl text-[#141210]">{svc.name}</p>
+                            <p className="text-xs text-[#6B6258] tabular-nums">
+                              {svc.price} · {svc.duration}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(isEditing ? null : svc.id)}
+                              className="text-xs font-medium text-[#8F6517] underline underline-offset-4 hover:text-[#141210] cursor-pointer"
+                            >
+                              {isEditing ? 'Done' : 'Edit'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteService(svc.id)}
+                              className="inline-flex items-center gap-1 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+
+                        {isEditing && (
+                          <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#ECE7DD] pt-3 sm:grid-cols-3">
+                            <div className="sm:col-span-3">
+                              <label className="block text-xs font-medium text-[#4A443D]">
+                                Service Name
+                              </label>
+                              <input
+                                type="text"
+                                value={svc.name}
+                                onChange={(e) => updateService(svc.id, { name: e.target.value })}
+                                className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-[#4A443D]">
+                                Price
+                              </label>
+                              <input
+                                type="text"
+                                value={svc.price}
+                                onChange={(e) => updateService(svc.id, { price: e.target.value })}
+                                className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm tabular-nums focus:border-[#141210] focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-xs font-medium text-[#4A443D]">
+                                Duration
+                              </label>
+                              <input
+                                type="text"
+                                value={svc.duration}
+                                onChange={(e) =>
+                                  updateService(svc.id, { duration: e.target.value })
+                                }
+                                className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block text-xs font-medium text-[#4A443D]">
+                                Description / Inclusions
+                              </label>
+                              <input
+                                type="text"
+                                value={svc.note}
+                                onChange={(e) => updateService(svc.id, { note: e.target.value })}
+                                className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Signature Bridal Looks */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+                    Signature Bridal Looks ({draft.khazItems.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleAddCatalogItem('khazItems', 'Khaz Makeover')}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 bg-[#141210] px-4 text-xs font-medium text-[#FAF9F6] hover:bg-[#2E2924] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Add Look
+                  </button>
+                </div>
+
+                {renderCatalogItemRows('khazItems')}
+              </div>
+            </div>
+          )}
+
+          {tab === 'about' && (
+            <div className="space-y-8">
+              <fieldset className="space-y-3 border-b border-[#E4DFD5] pb-6">
+                <legend className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+                  Opening Screen Title
+                </legend>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">Main Name</label>
+                    <input
+                      type="text"
+                      value={draft.brandTitle}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({ ...prev, brandTitle: e.target.value }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">
+                      Swinging Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.brandSubtitle}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({ ...prev, brandSubtitle: e.target.value }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset className="space-y-4">
+                <legend className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+                  About Us, Time, Place & Location
+                </legend>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">Heading</label>
+                  <input
+                    type="text"
+                    value={draft.aboutUs.heading}
+                    onChange={(e) =>
+                      commitDraft((prev) => ({
+                        ...prev,
+                        aboutUs: { ...prev.aboutUs, heading: e.target.value },
+                      }))
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">About Us Story</label>
+                  <textarea
+                    rows={3}
+                    value={draft.aboutUs.story}
+                    onChange={(e) =>
+                      commitDraft((prev) => ({
+                        ...prev,
+                        aboutUs: { ...prev.aboutUs, story: e.target.value },
+                      }))
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">Place</label>
+                    <input
+                      type="text"
+                      value={draft.aboutUs.place}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({
+                          ...prev,
+                          aboutUs: { ...prev.aboutUs, place: e.target.value },
+                        }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">Address</label>
+                    <input
+                      type="text"
+                      value={draft.aboutUs.address}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({
+                          ...prev,
+                          aboutUs: { ...prev.aboutUs, address: e.target.value },
+                        }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">
+                      Weekday Hours (Time)
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.aboutUs.weekdayHours}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({
+                          ...prev,
+                          aboutUs: { ...prev.aboutUs, weekdayHours: e.target.value },
+                        }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">
+                      Sunday Hours (Time)
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.aboutUs.sundayHours}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({
+                          ...prev,
+                          aboutUs: { ...prev.aboutUs, sundayHours: e.target.value },
+                        }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">
+                      Location Label
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.aboutUs.locationLabel}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({
+                          ...prev,
+                          aboutUs: { ...prev.aboutUs, locationLabel: e.target.value },
+                        }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#4A443D]">
+                      Phone / Contact Note
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.aboutUs.phone}
+                      onChange={(e) =>
+                        commitDraft((prev) => ({
+                          ...prev,
+                          aboutUs: { ...prev.aboutUs, phone: e.target.value },
+                        }))
+                      }
+                      className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">
+                    Google Maps Link
+                  </label>
+                  <input
+                    type="url"
+                    value={draft.aboutUs.mapsUrl}
+                    onChange={(e) =>
+                      commitDraft((prev) => ({
+                        ...prev,
+                        aboutUs: { ...prev.aboutUs, mapsUrl: e.target.value },
+                      }))
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4A443D]">
+                    Instagram Username
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.aboutUs.instagramHandle}
+                    placeholder="ewvo____"
+                    onChange={(e) =>
+                      commitDraft((prev) => ({
+                        ...prev,
+                        aboutUs: { ...prev.aboutUs, instagramHandle: e.target.value.trim() },
+                      }))
+                    }
+                    className="mt-1 w-full border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                </div>
+              </fieldset>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom action bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4DFD5] bg-white px-6 py-4">
+          <div className="flex items-center gap-3">
+            {confirmReset ? (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-[#7F1D1D]">Reset all edits?</span>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="font-semibold text-[#7F1D1D] underline cursor-pointer"
+                >
+                  Yes, reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="text-[#5E564E] hover:text-[#141210] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 text-xs text-[#5E564E] hover:text-[#141210] cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset Defaults
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            {saveNotice && (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8F6517]">
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                {saveNotice}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleSave}
+              className="inline-flex min-h-[42px] items-center gap-2 bg-[#141210] px-6 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] cursor-pointer"
+            >
+              Save Changes
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
