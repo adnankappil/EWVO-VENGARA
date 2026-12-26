@@ -100,7 +100,7 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
     locationLabel: '11.0510° N, 75.9786° E · Main Road, Vengara',
     weekdayHours: 'Mon – Sat · 10:00 AM – 8:30 PM',
     sundayHours: 'Sun · 11:00 AM – 7:00 PM',
-    phone: 'Visit showroom or message on WhatsApp to confirm slot timings',
+    phone: 'FOR CONTACT: 90729 50701',
     mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Vengara+Malappuram+Kerala+676304',
     instagramHandle: 'ewvo____',
   },
@@ -510,6 +510,11 @@ export function loadSiteContent(): SiteContent {
       aboutUs: {
         ...DEFAULT_SITE_CONTENT.aboutUs,
         ...(parsed.aboutUs ?? {}),
+        phone:
+          !parsed.aboutUs?.phone ||
+          parsed.aboutUs.phone === 'Visit showroom or message on WhatsApp to confirm slot timings'
+            ? DEFAULT_SITE_CONTENT.aboutUs.phone
+            : parsed.aboutUs.phone,
       },
       sections: {
         rentals: {

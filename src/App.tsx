@@ -140,6 +140,14 @@ export default function App() {
             <p className="border border-[#F2CB6B]/45 bg-[#141210]/68 px-5 py-2 font-sans text-xs font-medium tracking-[0.26em] uppercase text-[#FAF9F6] backdrop-blur-sm sm:px-7 sm:py-2.5 sm:text-sm drop-shadow-[0_8px_22px_rgba(0,0,0,0.55)]">
               {content.brandSubtitle}
             </p>
+            {content.aboutUs.phone && (
+              <a
+                href={`tel:${content.aboutUs.phone.replace(/[^0-9+]/g, '')}`}
+                className="mt-3 text-xs font-medium tracking-[0.18em] uppercase text-[#F2CB6B] tabular-nums drop-shadow-[0_4px_14px_rgba(0,0,0,0.75)] transition-colors hover:text-[#FAF9F6] sm:text-sm"
+              >
+                {content.aboutUs.phone}
+              </a>
+            )}
           </div>
         </div>
 
