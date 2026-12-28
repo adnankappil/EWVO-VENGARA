@@ -499,59 +499,72 @@ export const VISUAL_PRESET_OPTIONS: { value: VisualVariant; label: string }[] = 
   { value: 'plate-khaz-zardozi', label: 'Khaz Zardozi Plate' },
 ];
 
+export function normalizeSiteContent(parsed: Partial<SiteContent> | null | undefined): SiteContent {
+  if (!parsed || typeof parsed !== 'object') return DEFAULT_SITE_CONTENT;
+  return {
+    ...DEFAULT_SITE_CONTENT,
+    ...parsed,
+    aboutUs: {
+      ...DEFAULT_SITE_CONTENT.aboutUs,
+      ...(parsed.aboutUs ?? {}),
+      phone:
+        parsed.aboutUs?.phone === undefined ||
+        parsed.aboutUs.phone === 'Visit showroom or message on WhatsApp to confirm slot timings'
+          ? DEFAULT_SITE_CONTENT.aboutUs.phone
+          : parsed.aboutUs.phone,
+    },
+    sections: {
+      rentals: {
+        ...DEFAULT_SITE_CONTENT.sections.rentals,
+        ...(parsed.sections?.rentals ?? {}),
+      },
+      ornaments: {
+        ...DEFAULT_SITE_CONTENT.sections.ornaments,
+        ...(parsed.sections?.ornaments ?? {}),
+      },
+      khazMakeover: {
+        ...DEFAULT_SITE_CONTENT.sections.khazMakeover,
+        ...(parsed.sections?.khazMakeover ?? {}),
+      },
+    },
+    albums: Array.isArray(parsed.albums)
+      ? parsed.albums.map((alb) => ({
+          ...alb,
+          category:
+            (alb.category as string) === 'Khaz' || (alb.category as string) === 'Makeover'
+              ? 'Khaz Makeover'
+              : alb.category,
+        }))
+      : DEFAULT_SITE_CONTENT.albums,
+    rentalItems: Array.isArray(parsed.rentalItems)
+      ? parsed.rentalItems
+      : DEFAULT_SITE_CONTENT.rentalItems,
+    ornamentItems: Array.isArray(parsed.ornamentItems)
+      ? parsed.ornamentItems
+      : DEFAULT_SITE_CONTENT.ornamentItems,
+    khazItems: Array.isArray(parsed.khazItems)
+      ? parsed.khazItems
+      : DEFAULT_SITE_CONTENT.khazItems,
+    makeoverServices: Array.isArray(parsed.makeoverServices)
+      ? parsed.makeoverServices
+      : DEFAULT_SITE_CONTENT.makeoverServices,
+  };
+}
+
+export function hasLocalStorageContent(): boolean {
+  try {
+    return Boolean(window.localStorage.getItem(SITE_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function loadSiteContent(): SiteContent {
   try {
     const raw = window.localStorage.getItem(SITE_STORAGE_KEY);
     if (!raw) return DEFAULT_SITE_CONTENT;
     const parsed = JSON.parse(raw) as Partial<SiteContent>;
-    return {
-      ...DEFAULT_SITE_CONTENT,
-      ...parsed,
-      aboutUs: {
-        ...DEFAULT_SITE_CONTENT.aboutUs,
-        ...(parsed.aboutUs ?? {}),
-        phone:
-          parsed.aboutUs?.phone === undefined ||
-          parsed.aboutUs.phone === 'Visit showroom or message on WhatsApp to confirm slot timings'
-            ? DEFAULT_SITE_CONTENT.aboutUs.phone
-            : parsed.aboutUs.phone,
-      },
-      sections: {
-        rentals: {
-          ...DEFAULT_SITE_CONTENT.sections.rentals,
-          ...(parsed.sections?.rentals ?? {}),
-        },
-        ornaments: {
-          ...DEFAULT_SITE_CONTENT.sections.ornaments,
-          ...(parsed.sections?.ornaments ?? {}),
-        },
-        khazMakeover: {
-          ...DEFAULT_SITE_CONTENT.sections.khazMakeover,
-          ...(parsed.sections?.khazMakeover ?? {}),
-        },
-      },
-      albums: Array.isArray(parsed.albums)
-        ? parsed.albums.map((alb) => ({
-            ...alb,
-            category:
-              (alb.category as string) === 'Khaz' || (alb.category as string) === 'Makeover'
-                ? 'Khaz Makeover'
-                : alb.category,
-          }))
-        : DEFAULT_SITE_CONTENT.albums,
-      rentalItems: Array.isArray(parsed.rentalItems)
-        ? parsed.rentalItems
-        : DEFAULT_SITE_CONTENT.rentalItems,
-      ornamentItems: Array.isArray(parsed.ornamentItems)
-        ? parsed.ornamentItems
-        : DEFAULT_SITE_CONTENT.ornamentItems,
-      khazItems: Array.isArray(parsed.khazItems)
-        ? parsed.khazItems
-        : DEFAULT_SITE_CONTENT.khazItems,
-      makeoverServices: Array.isArray(parsed.makeoverServices)
-        ? parsed.makeoverServices
-        : DEFAULT_SITE_CONTENT.makeoverServices,
-    };
+    return normalizeSiteContent(parsed);
   } catch {
     return DEFAULT_SITE_CONTENT;
   }

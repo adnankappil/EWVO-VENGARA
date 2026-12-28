@@ -15,6 +15,7 @@ import {
   ADMIN_PASSCODE,
   DEFAULT_SITE_CONTENT,
   VISUAL_PRESET_OPTIONS,
+  normalizeSiteContent,
   type AlbumItem,
   type MakeoverPackage,
   type SimpleCatalogItem,
@@ -30,7 +31,7 @@ interface AdminPanelProps {
   onUnlock: () => void;
   onLock: () => void;
   onClose: () => void;
-  onSaveContent: (next: SiteContent) => boolean;
+  onSaveContent: (next: SiteContent) => boolean | Promise<boolean>;
 }
 
 type AdminTab = 'albums' | 'rentals' | 'ornaments' | 'khaz-makeover' | 'about';
@@ -43,40 +44,101 @@ const ALBUM_CATEGORIES: AlbumItem['category'][] = [
   'Khaz Makeover',
 ];
 
-function compressImageToDataUrl(file: File): Promise<string> {
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+
+function isLikelyImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  if (IMAGE_EXT_REGEX.test(file.name)) return true;
+  // Some mobile browsers/pickers omit MIME type for gallery images
+  return !file.type;
+}
+
+function drawSourceToJpegDataUrl(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number
+): string {
+  const maxSide = 1200;
+  let width = Math.max(1, Math.round(srcWidth));
+  let height = Math.max(1, Math.round(srcHeight));
+  if (width > maxSide || height > maxSide) {
+    if (width >= height) {
+      height = Math.max(1, Math.round((height * maxSide) / width));
+      width = maxSide;
+    } else {
+      width = Math.max(1, Math.round((width * maxSide) / height));
+      height = maxSide;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas unavailable');
+  }
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', 0.8);
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not decode image'));
+    img.src = src;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Could not read file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.onload = () => {
-        const maxSide = 960;
-        let { width, height } = img;
-        if (width > maxSide || height > maxSide) {
-          if (width >= height) {
-            height = Math.round((height * maxSide) / width);
-            width = maxSide;
-          } else {
-            width = Math.round((width * maxSide) / height);
-            height = maxSide;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas unavailable'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      };
-      img.src = String(reader.result);
-    };
+    reader.onload = () => resolve(String(reader.result));
     reader.readAsDataURL(file);
   });
+}
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  // 1) Prefer createImageBitmap (faster on mobile & respects EXIF orientation)
+  if (typeof window !== 'undefined' && typeof window.createImageBitmap === 'function') {
+    try {
+      const bitmap = await window.createImageBitmap(file);
+      try {
+        return drawSourceToJpegDataUrl(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to object URL / FileReader decoding
+    }
+  }
+
+  // 2) Fallback to object URL + HTMLImageElement (low memory overhead)
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await loadImageElement(objectUrl);
+      return drawSourceToJpegDataUrl(
+        img,
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height
+      );
+    } catch {
+      // Fall through to FileReader fallback
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  // 3) Final fallback: FileReader data URL + HTMLImageElement
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const img = await loadImageElement(rawDataUrl);
+  return drawSourceToJpegDataUrl(
+    img,
+    img.naturalWidth || img.width,
+    img.naturalHeight || img.height
+  );
 }
 
 export function AdminPanel({
@@ -96,8 +158,12 @@ export function AdminPanel({
   const [saveError, setSaveError] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<{ id: string; message: string } | null>(null);
   const wasOpenRef = useRef(false);
   const draftRef = useRef<SiteContent>(content);
+  const hasLocalEditRef = useRef(false);
+  const saveSeqRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -106,7 +172,14 @@ export function AdminPanel({
       setDraft(content);
       setSaveNotice('');
       setSaveError('');
+      setUploadError(null);
+      setUploadingId(null);
       setConfirmReset(false);
+      hasLocalEditRef.current = false;
+    } else if (open && !hasLocalEditRef.current) {
+      // Allow late IndexedDB hydration to update draft if user has not edited yet
+      draftRef.current = content;
+      setDraft(content);
     }
     wasOpenRef.current = open;
   }, [open, content]);
@@ -114,24 +187,34 @@ export function AdminPanel({
   const showNotice = (msg: string) => {
     setSaveNotice(msg);
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setSaveNotice(''), 2000);
+    noticeTimerRef.current = window.setTimeout(() => setSaveNotice(''), 2200);
   };
 
-  // Persist every change immediately so deletions/edits are never lost
+  // Persist every change immediately so deletions/edits/uploads are never lost
   const commitDraft = (
     updater: SiteContent | ((prev: SiteContent) => SiteContent),
     notice = 'Saved'
   ) => {
+    hasLocalEditRef.current = true;
     const next = typeof updater === 'function' ? updater(draftRef.current) : updater;
     draftRef.current = next;
     setDraft(next);
-    const ok = onSaveContent(next);
-    if (ok) {
-      setSaveError('');
-      showNotice(notice);
-    } else {
-      setSaveError('Storage full. Remove large photos or use image URLs instead.');
-    }
+
+    const seq = ++saveSeqRef.current;
+    Promise.resolve(onSaveContent(next))
+      .then((ok) => {
+        if (seq !== saveSeqRef.current) return;
+        if (ok) {
+          setSaveError('');
+          showNotice(notice);
+        } else {
+          setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+        }
+      })
+      .catch(() => {
+        if (seq !== saveSeqRef.current) return;
+        setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+      });
   };
 
   useEffect(() => {
@@ -178,13 +261,20 @@ export function AdminPanel({
     }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setSaveError('');
-    const ok = onSaveContent(draft);
-    if (ok) {
-      showNotice('All changes saved');
-    } else {
-      setSaveError('Storage full. Remove large photos or use image URLs instead.');
+    const seq = ++saveSeqRef.current;
+    try {
+      const ok = await Promise.resolve(onSaveContent(draftRef.current));
+      if (seq !== saveSeqRef.current) return;
+      if (ok) {
+        showNotice('All changes saved');
+      } else {
+        setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+      }
+    } catch {
+      if (seq !== saveSeqRef.current) return;
+      setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
     }
   };
 
@@ -224,22 +314,7 @@ export function AdminPanel({
           setSaveError('Invalid backup file.');
           return;
         }
-        const merged: SiteContent = {
-          ...DEFAULT_SITE_CONTENT,
-          ...parsed,
-          aboutUs: { ...DEFAULT_SITE_CONTENT.aboutUs, ...parsed.aboutUs },
-          sections: {
-            rentals: { ...DEFAULT_SITE_CONTENT.sections.rentals, ...(parsed.sections?.rentals ?? {}) },
-            ornaments: { ...DEFAULT_SITE_CONTENT.sections.ornaments, ...(parsed.sections?.ornaments ?? {}) },
-            khazMakeover: { ...DEFAULT_SITE_CONTENT.sections.khazMakeover, ...(parsed.sections?.khazMakeover ?? {}) },
-          },
-          albums: Array.isArray(parsed.albums) ? parsed.albums : DEFAULT_SITE_CONTENT.albums,
-          rentalItems: Array.isArray(parsed.rentalItems) ? parsed.rentalItems : DEFAULT_SITE_CONTENT.rentalItems,
-          ornamentItems: Array.isArray(parsed.ornamentItems) ? parsed.ornamentItems : DEFAULT_SITE_CONTENT.ornamentItems,
-          khazItems: Array.isArray(parsed.khazItems) ? parsed.khazItems : DEFAULT_SITE_CONTENT.khazItems,
-          makeoverServices: Array.isArray(parsed.makeoverServices) ? parsed.makeoverServices : DEFAULT_SITE_CONTENT.makeoverServices,
-        };
-        commitDraft(merged, 'Backup restored & saved');
+        commitDraft(normalizeSiteContent(parsed), 'Backup restored & saved');
       } catch {
         setSaveError('Could not read that backup file.');
       }
@@ -282,22 +357,36 @@ export function AdminPanel({
 
   const handleFileUpload = async (
     e: ChangeEvent<HTMLInputElement>,
+    itemId: string,
     onDone: (dataUrl: string) => void
   ) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setSaveError('Please select a valid image file.');
+
+    if (!isLikelyImageFile(file)) {
+      const msg = 'Please choose a JPG, PNG, or WebP photo.';
+      setUploadError({ id: itemId, message: msg });
+      setSaveError(msg);
+      input.value = '';
       return;
     }
+
     try {
       setSaveError('');
+      setUploadError(null);
+      setUploadingId(itemId);
       const dataUrl = await compressImageToDataUrl(file);
       onDone(dataUrl);
+      showNotice('Photo uploaded & saved');
     } catch {
-      setSaveError('Could not process that image file.');
+      const msg = 'Could not read that photo. Try a JPG or PNG image.';
+      setUploadError({ id: itemId, message: msg });
+      setSaveError(msg);
+    } finally {
+      setUploadingId((prev) => (prev === itemId ? null : prev));
+      input.value = '';
     }
-    e.target.value = '';
   };
 
   // --- Rentals / Ornaments / Khaz Bridal Looks CRUD ---
@@ -668,33 +757,43 @@ export function AdminPanel({
                       }
                       className="min-w-0 flex-1 border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
                     />
-                    <label className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#141210] bg-white px-3.5 text-xs font-medium text-[#141210] hover:bg-[#141210] hover:text-white cursor-pointer whitespace-nowrap">
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      Upload Photo
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          handleFileUpload(e, (dataUrl) =>
-                            updateCatalogItem(listKey, item.id, { imageUrl: dataUrl })
-                          )
-                        }
-                      />
-                    </label>
-                    {item.imageUrl && (
-                      <button
-                        type="button"
-                        onClick={() => updateCatalogItem(listKey, item.id, { imageUrl: undefined })}
-                        className="min-h-[38px] px-3 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
-                      >
-                        Clear Photo
-                      </button>
-                    )}
-                  </div>
+                  <label className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#141210] bg-white px-3.5 text-xs font-medium text-[#141210] hover:bg-[#141210] hover:text-white cursor-pointer whitespace-nowrap">
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    {uploadingId === item.id ? 'Uploading…' : 'Upload Photo'}
+                    <input
+                      type="file"
+                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                      className="hidden"
+                      disabled={uploadingId === item.id}
+                      onChange={(e) =>
+                        handleFileUpload(e, item.id, (dataUrl) =>
+                          updateCatalogItem(listKey, item.id, { imageUrl: dataUrl })
+                        )
+                      }
+                    />
+                  </label>
+                  {item.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => updateCatalogItem(listKey, item.id, { imageUrl: undefined })}
+                      className="min-h-[38px] px-3 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
+                    >
+                      Clear Photo
+                    </button>
+                  )}
                 </div>
+                {item.imageUrl?.startsWith('data:') && (
+                  <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#8F6517]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    Custom photo saved
+                  </p>
+                )}
+                {uploadError?.id === item.id && (
+                  <p className="mt-1.5 text-[11px] text-[#7F1D1D]">{uploadError.message}</p>
+                )}
               </div>
-            )}
+            </div>
+          )}
           </div>
         );
       })}
@@ -807,6 +906,21 @@ export function AdminPanel({
                           </p>
                           <p className="truncate font-serif text-xl text-[#141210]">{album.title}</p>
                           <div className="mt-2 flex flex-wrap items-center gap-3">
+                            <label className="inline-flex min-h-[30px] items-center gap-1 border border-[#141210] bg-white px-2.5 text-xs font-medium text-[#141210] hover:bg-[#141210] hover:text-white cursor-pointer whitespace-nowrap">
+                              <Upload className="h-3 w-3" aria-hidden="true" />
+                              {uploadingId === album.id ? 'Uploading…' : 'Upload Photo'}
+                              <input
+                                type="file"
+                                accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                                className="hidden"
+                                disabled={uploadingId === album.id}
+                                onChange={(e) =>
+                                  handleFileUpload(e, album.id, (dataUrl) =>
+                                    updateAlbum(album.id, { imageUrl: dataUrl })
+                                  )
+                                }
+                              />
+                            </label>
                             <button
                               type="button"
                               onClick={() => setEditingId(isEditing ? null : album.id)}
@@ -823,6 +937,15 @@ export function AdminPanel({
                               Delete
                             </button>
                           </div>
+                          {album.imageUrl?.startsWith('data:') && !isEditing && (
+                            <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#8F6517]">
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              Photo saved
+                            </p>
+                          )}
+                          {uploadError?.id === album.id && !isEditing && (
+                            <p className="mt-1.5 text-[11px] text-[#7F1D1D]">{uploadError.message}</p>
+                          )}
                         </div>
                       </div>
 
@@ -921,13 +1044,14 @@ export function AdminPanel({
                               />
                               <label className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#141210] bg-white px-3.5 text-xs font-medium text-[#141210] hover:bg-[#141210] hover:text-white cursor-pointer whitespace-nowrap">
                                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                                Upload Photo
+                                {uploadingId === album.id ? 'Uploading…' : 'Upload Photo'}
                                 <input
                                   type="file"
-                                  accept="image/*"
+                                  accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                                   className="hidden"
+                                  disabled={uploadingId === album.id}
                                   onChange={(e) =>
-                                    handleFileUpload(e, (dataUrl) =>
+                                    handleFileUpload(e, album.id, (dataUrl) =>
                                       updateAlbum(album.id, { imageUrl: dataUrl })
                                     )
                                   }
@@ -943,6 +1067,15 @@ export function AdminPanel({
                                 </button>
                               )}
                             </div>
+                            {album.imageUrl?.startsWith('data:') && (
+                              <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#8F6517]">
+                                <Check className="h-3 w-3" aria-hidden="true" />
+                                Custom photo saved
+                              </p>
+                            )}
+                            {uploadError?.id === album.id && (
+                              <p className="mt-1.5 text-[11px] text-[#7F1D1D]">{uploadError.message}</p>
+                            )}
                           </div>
                         </div>
                       )}

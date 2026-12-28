@@ -6,10 +6,16 @@ import { SidePanel, type SideSectionId } from './components/SidePanel';
 import {
   SHOP_PHOTO_URL,
   SITE_STORAGE_KEY,
+  hasLocalStorageContent,
   loadSiteContent,
   saveSiteContent,
   type SiteContent,
 } from './data/boutiqueData';
+import {
+  loadContentFromDb,
+  saveContentToDb,
+  subscribeContentUpdates,
+} from './data/storage';
 
 export default function App() {
   const [content, setContent] = useState<SiteContent>(() => loadSiteContent());
@@ -20,6 +26,34 @@ export default function App() {
 
   const heroTapCountRef = useRef(0);
   const heroTapTimerRef = useRef<number | null>(null);
+  const hasSavedLocallyRef = useRef(false);
+
+  // Hydrate full content (including large uploaded photos) from IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const dbContent = await loadContentFromDb();
+      if (cancelled || hasSavedLocallyRef.current) return;
+      if (dbContent) {
+        setContent(dbContent);
+      } else if (hasLocalStorageContent()) {
+        // Migrate existing localStorage edits into IndexedDB once
+        await saveContentToDb(loadSiteContent());
+      }
+    })();
+
+    const unsubscribe = subscribeContentUpdates(async () => {
+      const latest = await loadContentFromDb();
+      if (!cancelled && latest) {
+        setContent(latest);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   // Hidden Admin triggers: Ctrl/Cmd + Shift + A, or #admin URL hash
   useEffect(() => {
@@ -82,12 +116,15 @@ export default function App() {
     }
   };
 
-  const handleSaveContent = (next: SiteContent): boolean => {
-    const saved = saveSiteContent(next);
-    if (saved) {
-      setContent(next);
-    }
-    return saved;
+  const handleSaveContent = async (next: SiteContent): Promise<boolean> => {
+    hasSavedLocallyRef.current = true;
+    // Update live UI immediately so edits and uploaded photos appear right away
+    setContent(next);
+    // Persist durably in IndexedDB (supports large photo sets)
+    const dbSaved = await saveContentToDb(next);
+    // Best-effort mirror to localStorage for fast initial paint when within 5 MB quota
+    saveSiteContent(next);
+    return dbSaved;
   };
 
   const scrollToAboutPage = () => {

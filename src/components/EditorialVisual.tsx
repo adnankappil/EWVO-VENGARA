@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SHOP_PHOTO_URL, type VisualVariant } from '../data/boutiqueData';
 
 interface EditorialVisualProps {
@@ -333,6 +333,10 @@ function AtelierMotif({ motif, stroke, accent }: { motif: PlateTheme['motif']; s
 export function EditorialVisual({ variant, alt, imageUrl, className = '' }: EditorialVisualProps) {
   const [imageError, setImageError] = useState(false);
   const photoCrop = PHOTO_CROPS[variant];
+
+  useEffect(() => {
+    setImageError(false);
+  }, [imageUrl, variant]);
 
   if (imageUrl && !imageError) {
     return (
