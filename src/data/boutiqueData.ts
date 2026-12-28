@@ -511,7 +511,7 @@ export function loadSiteContent(): SiteContent {
         ...DEFAULT_SITE_CONTENT.aboutUs,
         ...(parsed.aboutUs ?? {}),
         phone:
-          !parsed.aboutUs?.phone ||
+          parsed.aboutUs?.phone === undefined ||
           parsed.aboutUs.phone === 'Visit showroom or message on WhatsApp to confirm slot timings'
             ? DEFAULT_SITE_CONTENT.aboutUs.phone
             : parsed.aboutUs.phone,

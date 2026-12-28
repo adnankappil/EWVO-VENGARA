@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Check,
   Delete,
+  Download,
   Lock,
   Plus,
   RotateCcw,
@@ -191,6 +192,60 @@ export function AdminPanel({
     commitDraft(DEFAULT_SITE_CONTENT, 'Restored default content');
     setConfirmReset(false);
     setEditingId(null);
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const blob = new Blob([JSON.stringify(draftRef.current, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ewvo-content-backup.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showNotice('Backup downloaded');
+    } catch {
+      setSaveError('Could not export backup.');
+    }
+  };
+
+  const handleImportBackup = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as Partial<SiteContent>;
+        if (!parsed || typeof parsed !== 'object' || !parsed.aboutUs || !Array.isArray(parsed.albums)) {
+          setSaveError('Invalid backup file.');
+          return;
+        }
+        const merged: SiteContent = {
+          ...DEFAULT_SITE_CONTENT,
+          ...parsed,
+          aboutUs: { ...DEFAULT_SITE_CONTENT.aboutUs, ...parsed.aboutUs },
+          sections: {
+            rentals: { ...DEFAULT_SITE_CONTENT.sections.rentals, ...(parsed.sections?.rentals ?? {}) },
+            ornaments: { ...DEFAULT_SITE_CONTENT.sections.ornaments, ...(parsed.sections?.ornaments ?? {}) },
+            khazMakeover: { ...DEFAULT_SITE_CONTENT.sections.khazMakeover, ...(parsed.sections?.khazMakeover ?? {}) },
+          },
+          albums: Array.isArray(parsed.albums) ? parsed.albums : DEFAULT_SITE_CONTENT.albums,
+          rentalItems: Array.isArray(parsed.rentalItems) ? parsed.rentalItems : DEFAULT_SITE_CONTENT.rentalItems,
+          ornamentItems: Array.isArray(parsed.ornamentItems) ? parsed.ornamentItems : DEFAULT_SITE_CONTENT.ornamentItems,
+          khazItems: Array.isArray(parsed.khazItems) ? parsed.khazItems : DEFAULT_SITE_CONTENT.khazItems,
+          makeoverServices: Array.isArray(parsed.makeoverServices) ? parsed.makeoverServices : DEFAULT_SITE_CONTENT.makeoverServices,
+        };
+        commitDraft(merged, 'Backup restored & saved');
+      } catch {
+        setSaveError('Could not read that backup file.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   // --- Albums CRUD ---
@@ -1270,53 +1325,79 @@ export function AdminPanel({
         </div>
 
         {/* Bottom action bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4DFD5] bg-white px-6 py-4">
-          <div className="flex items-center gap-3">
-            {confirmReset ? (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-[#7F1D1D]">Reset all edits?</span>
+        <div className="flex flex-col gap-3 border-t border-[#E4DFD5] bg-white px-6 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4">
+              {confirmReset ? (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-[#7F1D1D]">Reset all edits?</span>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="font-semibold text-[#7F1D1D] underline cursor-pointer"
+                  >
+                    Yes, reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="text-[#5E564E] hover:text-[#141210] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={handleReset}
-                  className="font-semibold text-[#7F1D1D] underline cursor-pointer"
+                  onClick={() => setConfirmReset(true)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 text-xs text-[#5E564E] hover:text-[#141210] cursor-pointer"
                 >
-                  Yes, reset
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reset Defaults
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="text-[#5E564E] hover:text-[#141210] cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
+              )}
+
               <button
                 type="button"
-                onClick={() => setConfirmReset(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 text-xs text-[#5E564E] hover:text-[#141210] cursor-pointer"
+                onClick={handleExportBackup}
+                className="inline-flex min-h-[36px] items-center gap-1.5 text-xs text-[#4A443D] hover:text-[#141210] cursor-pointer"
               >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                Reset Defaults
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Export
               </button>
-            )}
-          </div>
 
-          <div className="flex items-center gap-3">
-            {saveNotice && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8F6517]">
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                {saveNotice}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={handleSave}
-              className="inline-flex min-h-[42px] items-center gap-2 bg-[#141210] px-6 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] cursor-pointer"
-            >
-              Save Changes
-            </button>
+              <label className="inline-flex min-h-[36px] items-center gap-1.5 text-xs text-[#4A443D] hover:text-[#141210] cursor-pointer">
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                Import
+                <input
+                  type="file"
+                  accept="application/json"
+                  className="hidden"
+                  onChange={handleImportBackup}
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {saveNotice && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8F6517]">
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  {saveNotice}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSave}
+                className="inline-flex min-h-[42px] items-center gap-2 bg-[#141210] px-6 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] cursor-pointer"
+              >
+                Save Changes
+              </button>
+            </div>
           </div>
+          <p className="text-[11px] text-[#6B6258]">
+            Changes auto-save in this browser only. Use Export / Import to move edits to another
+            phone or browser.
+          </p>
         </div>
       </div>
     </div>
