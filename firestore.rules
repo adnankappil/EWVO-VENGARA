@@ -1,0 +1,207 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string;
+    }
+
+    function isOwner() {
+      return isVerifiedEmail() &&
+        request.auth.token.email.lower() == 'adnankappil39@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() &&
+        (
+          request.auth.token.email.lower() == 'adnankappil39@gmail.com' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            exists(/databases/$(database)/documents/access/admins) &&
+            request.auth.token.email.lower() in get(/databases/$(database)/documents/access/admins).data.allowedEmails
+          )
+        );
+    }
+
+    function isValidAccessConfig(data) {
+      return data is map &&
+        data.keys().hasAll(['allowedEmails', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['allowedEmails', 'updatedAt', 'updatedBy']) &&
+        data.allowedEmails is list &&
+        data.allowedEmails.size() <= 20 &&
+        (data.allowedEmails.size() == 0 || data.allowedEmails[0] is string) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAboutUs(about) {
+      return about is map &&
+        about.keys().hasAll([
+          'heading', 'story', 'place', 'address', 'locationLabel',
+          'weekdayHours', 'sundayHours', 'phone', 'mapsUrl', 'instagramHandle'
+        ]) &&
+        about.keys().hasOnly([
+          'heading', 'story', 'place', 'address', 'locationLabel',
+          'weekdayHours', 'sundayHours', 'phone', 'mapsUrl', 'instagramHandle'
+        ]) &&
+        about.heading is string && about.heading.size() <= 80 &&
+        about.story is string && about.story.size() <= 2000 &&
+        about.place is string && about.place.size() <= 200 &&
+        about.address is string && about.address.size() <= 300 &&
+        about.locationLabel is string && about.locationLabel.size() <= 200 &&
+        about.weekdayHours is string && about.weekdayHours.size() <= 120 &&
+        about.sundayHours is string && about.sundayHours.size() <= 120 &&
+        about.phone is string && about.phone.size() <= 120 &&
+        about.mapsUrl is string && about.mapsUrl.size() <= 500 &&
+        about.instagramHandle is string && about.instagramHandle.size() <= 80;
+    }
+
+    function isValidSectionCopy(sec) {
+      return sec is map &&
+        sec.keys().hasAll(['heading', 'description']) &&
+        sec.keys().hasOnly(['heading', 'description']) &&
+        sec.heading is string && sec.heading.size() <= 100 &&
+        sec.description is string && sec.description.size() <= 1000;
+    }
+
+    function isValidSections(sections) {
+      return sections is map &&
+        sections.keys().hasAll(['rentals', 'ornaments', 'khazMakeover']) &&
+        sections.keys().hasOnly(['rentals', 'ornaments', 'khazMakeover']) &&
+        isValidSectionCopy(sections.rentals) &&
+        isValidSectionCopy(sections.ornaments) &&
+        isValidSectionCopy(sections.khazMakeover);
+    }
+
+    function isValidBoundedMapList(items, maxLen) {
+      return items is list &&
+        items.size() <= maxLen &&
+        (items.size() == 0 || items[0] is map);
+    }
+
+    function isValidSiteConfig(data) {
+      return data is map &&
+        data.keys().hasAll([
+          'brandTitle', 'brandSubtitle', 'aboutUs', 'sections',
+          'albums', 'rentalItems', 'ornamentItems', 'khazItems',
+          'makeoverServices', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'brandTitle', 'brandSubtitle', 'aboutUs', 'sections',
+          'albums', 'rentalItems', 'ornamentItems', 'khazItems',
+          'makeoverServices', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.brandTitle is string && data.brandTitle.size() >= 1 && data.brandTitle.size() <= 80 &&
+        data.brandSubtitle is string && data.brandSubtitle.size() <= 120 &&
+        isValidAboutUs(data.aboutUs) &&
+        isValidSections(data.sections) &&
+        isValidBoundedMapList(data.albums, 100) &&
+        isValidBoundedMapList(data.rentalItems, 100) &&
+        isValidBoundedMapList(data.ornamentItems, 100) &&
+        isValidBoundedMapList(data.khazItems, 100) &&
+        isValidBoundedMapList(data.makeoverServices, 50) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidMediaAsset(data) {
+      return data is map &&
+        data.keys().hasAll(['dataUrl', 'mimeType', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['dataUrl', 'mimeType', 'updatedAt', 'updatedBy']) &&
+        data.dataUrl is string && data.dataUrl.size() >= 30 && data.dataUrl.size() <= 600000 &&
+        (
+          data.dataUrl[0:23] == 'data:image/jpeg;base64,' ||
+          data.dataUrl[0:22] == 'data:image/png;base64,' ||
+          data.dataUrl[0:23] == 'data:image/webp;base64,'
+        ) &&
+        data.mimeType is string && data.mimeType.size() <= 40 &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    // Public boutique showcase configuration (single doc: /site/config)
+    match /site/{docId} {
+      allow get: if isValidId(docId) && docId == 'config';
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(docId) && docId == 'config' &&
+        isValidSiteConfig(incoming()) && isAdmin();
+      allow update: if isSignedIn() && isValidId(docId) && docId == 'config' &&
+        isValidSiteConfig(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'brandTitle', 'brandSubtitle', 'aboutUs', 'sections',
+          'albums', 'rentalItems', 'ornamentItems', 'khazItems',
+          'makeoverServices', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && docId == 'config' && isAdmin();
+    }
+
+    // Compressed uploaded photos referenced from /site/config
+    match /media/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(mediaId) &&
+        isValidMediaAsset(incoming()) && isAdmin();
+      allow update: if isSignedIn() && isValidId(mediaId) &&
+        isValidMediaAsset(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dataUrl', 'mimeType', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isSignedIn() && isValidId(mediaId) && isAdmin();
+    }
+
+    // Owner-managed allowlist of extra verified Gmail accounts (/access/admins)
+    match /access/{docId} {
+      allow get: if isVerifiedEmail() && isValidId(docId) && docId == 'admins' &&
+        (
+          isOwner() ||
+          (resource != null && request.auth.token.email.lower() in existing().allowedEmails)
+        );
+      allow list: if false;
+      allow create: if isVerifiedEmail() && isValidId(docId) && docId == 'admins' &&
+        isValidAccessConfig(incoming()) && isOwner();
+      allow update: if isVerifiedEmail() && isValidId(docId) && docId == 'admins' &&
+        isValidAccessConfig(incoming()) && isOwner() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'allowedEmails', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isVerifiedEmail() && isValidId(docId) && docId == 'admins' && isOwner();
+    }
+
+    // Server-managed admin UID registry (no client writes)
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}

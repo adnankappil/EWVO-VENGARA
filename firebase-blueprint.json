@@ -1,0 +1,164 @@
+{
+  "entities": {
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Public boutique showcase configuration and item metadata (photo binaries stored separately in /media/{mediaId}).",
+      "type": "object",
+      "properties": {
+        "brandTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Main hero brand title."
+        },
+        "brandSubtitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Swinging hero subtitle."
+        },
+        "aboutUs": {
+          "type": "object",
+          "description": "Boutique story, address, hours, phone, Google Maps URL, and Instagram handle."
+        },
+        "sections": {
+          "type": "object",
+          "description": "Heading and description copy for rentals, ornaments, and khazMakeover."
+        },
+        "albums": {
+          "type": "array",
+          "description": "Lookbook album metadata list (max 100 entries)."
+        },
+        "rentalItems": {
+          "type": "array",
+          "description": "Bridal rental catalog metadata list (max 100 entries)."
+        },
+        "ornamentItems": {
+          "type": "array",
+          "description": "Ornaments catalog metadata list (max 100 entries)."
+        },
+        "khazItems": {
+          "type": "array",
+          "description": "Khaz signature bridal looks metadata list (max 100 entries)."
+        },
+        "makeoverServices": {
+          "type": "array",
+          "description": "Bridal makeover service packages list (max 50 entries)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified admin who saved the update."
+        }
+      },
+      "required": [
+        "brandTitle",
+        "brandSubtitle",
+        "aboutUs",
+        "sections",
+        "albums",
+        "rentalItems",
+        "ornamentItems",
+        "khazItems",
+        "makeoverServices",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Compressed image asset stored as its own document so site/config stays small and never hits the 1 MB Firestore document limit.",
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 600000,
+          "description": "Compressed JPEG/PNG/WebP data URL."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"],
+          "maxLength": 40,
+          "description": "Image MIME type."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of upload."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified admin who uploaded the photo."
+        }
+      },
+      "required": ["dataUrl", "mimeType", "updatedAt", "updatedBy"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Optional allowlist document marking a Firebase Auth UID as a boutique admin.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "maxLength": 20,
+          "description": "Admin role marker."
+        }
+      },
+      "required": ["role"]
+    },
+    "AccessConfig": {
+      "title": "AccessConfig",
+      "description": "Owner-managed list of verified Gmail addresses allowed to edit boutique data and upload photos.",
+      "type": "object",
+      "properties": {
+        "allowedEmails": {
+          "type": "array",
+          "description": "Lowercased Gmail addresses allowed to edit and upload (max 20)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified owner who updated the allowlist."
+        }
+      },
+      "required": ["allowedEmails", "updatedAt", "updatedBy"]
+    }
+  },
+  "firestore": {
+    "/site/{docId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Single public boutique configuration document at /site/config."
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Compressed uploaded photo documents referenced from /site/config via media:<mediaId>."
+    },
+    "/access/{docId}": {
+      "schema": { "$ref": "#/entities/AccessConfig" },
+      "description": "Owner-managed allowlist of extra admin Gmail accounts at /access/admins."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed admin UID registry (read own doc only, client writes denied)."
+    }
+  }
+}

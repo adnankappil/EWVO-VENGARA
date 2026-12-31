@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Check,
+  Cloud,
+  CloudOff,
   Delete,
   Download,
   Lock,
+  LogOut,
   Plus,
   RotateCcw,
   Trash2,
@@ -22,16 +26,45 @@ import {
   type SiteContent,
   type VisualVariant,
 } from '../data/boutiqueData';
+import {
+  ADMIN_EMAIL,
+  isVerifiedAdminUser,
+  signInAdminWithGoogle,
+  signOutAdmin,
+} from '../firebase';
 import { EditorialVisual } from './EditorialVisual';
+
+export interface SaveContentOptions {
+  immediate?: boolean;
+}
+
+export interface SaveContentResult {
+  savedLocal: boolean;
+  savedCloud: boolean;
+  queuedCloud?: boolean;
+  needsAuth?: boolean;
+}
 
 interface AdminPanelProps {
   open: boolean;
   unlocked: boolean;
   content: SiteContent;
+  authUser: User | null;
+  authReady: boolean;
+  canEditCloud: boolean;
+  allowedEmails: string[];
+  cloudExists: boolean | null;
+  cloudSyncing: boolean;
+  cloudError: string;
   onUnlock: () => void;
   onLock: () => void;
   onClose: () => void;
-  onSaveContent: (next: SiteContent) => boolean | Promise<boolean>;
+  onSaveContent: (
+    next: SiteContent,
+    options?: SaveContentOptions
+  ) => SaveContentResult | Promise<SaveContentResult>;
+  onPushLocalToCloud: (draft: SiteContent, userOverride?: User) => Promise<boolean>;
+  onUpdateAllowedEmails: (emails: string[]) => Promise<boolean>;
 }
 
 type AdminTab = 'albums' | 'rentals' | 'ornaments' | 'khaz-makeover' | 'about';
@@ -56,9 +89,10 @@ function isLikelyImageFile(file: File): boolean {
 function drawSourceToJpegDataUrl(
   source: CanvasImageSource,
   srcWidth: number,
-  srcHeight: number
+  srcHeight: number,
+  maxSide = 900,
+  quality = 0.74
 ): string {
-  const maxSide = 1200;
   let width = Math.max(1, Math.round(srcWidth));
   let height = Math.max(1, Math.round(srcHeight));
   if (width > maxSide || height > maxSide) {
@@ -78,7 +112,27 @@ function drawSourceToJpegDataUrl(
     throw new Error('Canvas unavailable');
   }
   ctx.drawImage(source, 0, 0, width, height);
-  return canvas.toDataURL('image/jpeg', 0.8);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+function encodeCompressedForCloud(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number
+): string {
+  const attempts: [number, number][] = [
+    [900, 0.74],
+    [760, 0.6],
+    [640, 0.48],
+  ];
+  let result = '';
+  for (const [maxSide, quality] of attempts) {
+    result = drawSourceToJpegDataUrl(source, srcWidth, srcHeight, maxSide, quality);
+    if (result.length <= 560000) {
+      return result;
+    }
+  }
+  return result;
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -105,7 +159,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
     try {
       const bitmap = await window.createImageBitmap(file);
       try {
-        return drawSourceToJpegDataUrl(bitmap, bitmap.width, bitmap.height);
+        return encodeCompressedForCloud(bitmap, bitmap.width, bitmap.height);
       } finally {
         bitmap.close();
       }
@@ -119,7 +173,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
     const objectUrl = URL.createObjectURL(file);
     try {
       const img = await loadImageElement(objectUrl);
-      return drawSourceToJpegDataUrl(
+      return encodeCompressedForCloud(
         img,
         img.naturalWidth || img.width,
         img.naturalHeight || img.height
@@ -134,7 +188,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
   // 3) Final fallback: FileReader data URL + HTMLImageElement
   const rawDataUrl = await readFileAsDataUrl(file);
   const img = await loadImageElement(rawDataUrl);
-  return drawSourceToJpegDataUrl(
+  return encodeCompressedForCloud(
     img,
     img.naturalWidth || img.width,
     img.naturalHeight || img.height
@@ -145,10 +199,19 @@ export function AdminPanel({
   open,
   unlocked,
   content,
+  authUser,
+  authReady,
+  canEditCloud,
+  allowedEmails,
+  cloudExists,
+  cloudSyncing,
+  cloudError,
   onUnlock,
   onLock,
   onClose,
   onSaveContent,
+  onPushLocalToCloud,
+  onUpdateAllowedEmails,
 }: AdminPanelProps) {
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState(false);
@@ -156,6 +219,11 @@ export function AdminPanel({
   const [draft, setDraft] = useState<SiteContent>(content);
   const [saveNotice, setSaveNotice] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [showEmailManager, setShowEmailManager] = useState(false);
+  const [newAllowedEmail, setNewAllowedEmail] = useState('');
+  const [emailBusy, setEmailBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
@@ -166,18 +234,22 @@ export function AdminPanel({
   const saveSeqRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
 
+  const isOwner = isVerifiedAdminUser(authUser);
+  const isCloudAdmin = canEditCloud || isOwner;
+
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       draftRef.current = content;
       setDraft(content);
       setSaveNotice('');
       setSaveError('');
+      setAuthError('');
       setUploadError(null);
       setUploadingId(null);
       setConfirmReset(false);
       hasLocalEditRef.current = false;
     } else if (open && !hasLocalEditRef.current) {
-      // Allow late IndexedDB hydration to update draft if user has not edited yet
+      // Allow late cloud/IndexedDB hydration to update draft if user has not edited yet
       draftRef.current = content;
       setDraft(content);
     }
@@ -187,13 +259,14 @@ export function AdminPanel({
   const showNotice = (msg: string) => {
     setSaveNotice(msg);
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setSaveNotice(''), 2200);
+    noticeTimerRef.current = window.setTimeout(() => setSaveNotice(''), 2600);
   };
 
-  // Persist every change immediately so deletions/edits/uploads are never lost
+  // Persist every change locally right away and sync to Firestore when signed in as admin
   const commitDraft = (
     updater: SiteContent | ((prev: SiteContent) => SiteContent),
-    notice = 'Saved'
+    notice = 'Saved',
+    immediate = false
   ) => {
     hasLocalEditRef.current = true;
     const next = typeof updater === 'function' ? updater(draftRef.current) : updater;
@@ -201,19 +274,27 @@ export function AdminPanel({
     setDraft(next);
 
     const seq = ++saveSeqRef.current;
-    Promise.resolve(onSaveContent(next))
-      .then((ok) => {
+    Promise.resolve(onSaveContent(next, { immediate }))
+      .then((res) => {
         if (seq !== saveSeqRef.current) return;
-        if (ok) {
-          setSaveError('');
-          showNotice(notice);
+        if (!res.savedLocal && !res.savedCloud) {
+          setSaveError('Could not save changes. Check your connection or free up browser storage.');
+          return;
+        }
+        setSaveError('');
+        if (res.needsAuth) {
+          showNotice('Saved on this device only');
+        } else if (res.queuedCloud) {
+          showNotice('Syncing…');
+        } else if (res.savedCloud) {
+          showNotice(notice === 'Saved' ? 'Synced to all devices' : `${notice} & synced`);
         } else {
-          setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+          setSaveError('Saved on this device, but cloud sync failed. Check your connection and tap Sync to Cloud.');
         }
       })
       .catch(() => {
         if (seq !== saveSeqRef.current) return;
-        setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+        setSaveError('Could not save changes. Check your connection or try again.');
       });
   };
 
@@ -261,25 +342,112 @@ export function AdminPanel({
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      const user = await signInAdminWithGoogle();
+      if (isVerifiedAdminUser(user) && cloudExists === false) {
+        const seeded = await onPushLocalToCloud(draftRef.current, user);
+        if (seeded) {
+          showNotice('Data added to database');
+        } else {
+          setSaveError('Signed in, but could not add data to the database. Tap Add Data to Database to retry.');
+        }
+      } else {
+        showNotice('Signed in');
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Google sign-in failed.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError('Could not sign in with Google. Please allow popups and try again.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleAddAllowedEmail = async () => {
+    const clean = newAllowedEmail.trim().toLowerCase();
+    if (!clean || !clean.includes('@')) {
+      setAuthError('Please enter a valid Gmail address.');
+      return;
+    }
+    setEmailBusy(true);
+    setAuthError('');
+    try {
+      const next = Array.from(new Set([...allowedEmails, clean]));
+      const ok = await onUpdateAllowedEmails(next);
+      if (ok) {
+        setNewAllowedEmail('');
+        showNotice(`${clean} can now upload`);
+      } else {
+        setAuthError('Could not save allowed Gmail list.');
+      }
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  const handleRemoveAllowedEmail = async (email: string) => {
+    setEmailBusy(true);
+    setAuthError('');
+    try {
+      const next = allowedEmails.filter((e) => e !== email);
+      const ok = await onUpdateAllowedEmails(next);
+      if (ok) {
+        showNotice('Gmail access removed');
+      } else {
+        setAuthError('Could not update allowed Gmail list.');
+      }
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      await signOutAdmin();
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSyncLocalNow = async () => {
+    setSaveError('');
+    const ok = await onPushLocalToCloud(draftRef.current);
+    if (ok) {
+      showNotice('Synced to all devices');
+    } else {
+      setSaveError('Could not sync to the cloud. Please try again.');
+    }
+  };
+
   const handleSave = async () => {
     setSaveError('');
     const seq = ++saveSeqRef.current;
     try {
-      const ok = await Promise.resolve(onSaveContent(draftRef.current));
+      const res = await Promise.resolve(onSaveContent(draftRef.current, { immediate: true }));
       if (seq !== saveSeqRef.current) return;
-      if (ok) {
-        showNotice('All changes saved');
+      if (res.needsAuth) {
+        showNotice('Saved on this device only');
+      } else if (res.savedCloud) {
+        showNotice('Synced to all devices');
+      } else if (res.savedLocal) {
+        setSaveError('Saved locally, but cloud sync failed. Check your connection and try again.');
       } else {
-        setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+        setSaveError('Could not save changes. Please try again.');
       }
     } catch {
       if (seq !== saveSeqRef.current) return;
-      setSaveError('Could not save changes in this browser. Free up browser storage or export a backup.');
+      setSaveError('Could not save changes. Please try again.');
     }
   };
 
   const handleReset = () => {
-    commitDraft(DEFAULT_SITE_CONTENT, 'Restored default content');
+    commitDraft(DEFAULT_SITE_CONTENT, 'Restored defaults', true);
     setConfirmReset(false);
     setEditingId(null);
   };
@@ -314,7 +482,7 @@ export function AdminPanel({
           setSaveError('Invalid backup file.');
           return;
         }
-        commitDraft(normalizeSiteContent(parsed), 'Backup restored & saved');
+        commitDraft(normalizeSiteContent(parsed), 'Backup restored', true);
       } catch {
         setSaveError('Could not read that backup file.');
       }
@@ -333,15 +501,19 @@ export function AdminPanel({
       description: 'Describe this bridal look or showroom moment.',
       visual: 'photo-facade',
     };
-    commitDraft((prev) => ({ ...prev, albums: [newAlbum, ...prev.albums] }), 'Album added & saved');
+    commitDraft((prev) => ({ ...prev, albums: [newAlbum, ...prev.albums] }), 'Album added', true);
     setEditingId(newAlbum.id);
   };
 
-  const updateAlbum = (id: string, patch: Partial<AlbumItem>) => {
-    commitDraft((prev) => ({
-      ...prev,
-      albums: prev.albums.map((alb) => (alb.id === id ? { ...alb, ...patch } : alb)),
-    }));
+  const updateAlbum = (id: string, patch: Partial<AlbumItem>, immediate = false) => {
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        albums: prev.albums.map((alb) => (alb.id === id ? { ...alb, ...patch } : alb)),
+      }),
+      'Saved',
+      immediate
+    );
   };
 
   const deleteAlbum = (id: string) => {
@@ -350,7 +522,8 @@ export function AdminPanel({
         ...prev,
         albums: prev.albums.filter((alb) => alb.id !== id),
       }),
-      'Album deleted & saved'
+      'Album deleted',
+      true
     );
     if (editingId === id) setEditingId(null);
   };
@@ -378,7 +551,7 @@ export function AdminPanel({
       setUploadingId(itemId);
       const dataUrl = await compressImageToDataUrl(file);
       onDone(dataUrl);
-      showNotice('Photo uploaded & saved');
+      showNotice(isCloudAdmin ? 'Photo uploaded & syncing' : 'Photo saved on this device');
     } catch {
       const msg = 'Could not read that photo. Try a JPG or PNG image.';
       setUploadError({ id: itemId, message: msg });
@@ -409,7 +582,8 @@ export function AdminPanel({
         ...prev,
         [listKey]: [newItem, ...prev[listKey]],
       }),
-      'Item added & saved'
+      'Item added',
+      true
     );
     setEditingId(newItem.id);
   };
@@ -417,12 +591,17 @@ export function AdminPanel({
   const updateCatalogItem = (
     listKey: CatalogListKey,
     id: string,
-    patch: Partial<SimpleCatalogItem>
+    patch: Partial<SimpleCatalogItem>,
+    immediate = false
   ) => {
-    commitDraft((prev) => ({
-      ...prev,
-      [listKey]: prev[listKey].map((item) => (item.id === id ? { ...item, ...patch } : item)),
-    }));
+    commitDraft(
+      (prev) => ({
+        ...prev,
+        [listKey]: prev[listKey].map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      }),
+      'Saved',
+      immediate
+    );
   };
 
   const deleteCatalogItem = (listKey: CatalogListKey, id: string) => {
@@ -431,7 +610,8 @@ export function AdminPanel({
         ...prev,
         [listKey]: prev[listKey].filter((item) => item.id !== id),
       }),
-      'Item deleted & saved'
+      'Item deleted',
+      true
     );
     if (editingId === id) setEditingId(null);
   };
@@ -450,7 +630,8 @@ export function AdminPanel({
         ...prev,
         makeoverServices: [newService, ...prev.makeoverServices],
       }),
-      'Service added & saved'
+      'Service added',
+      true
     );
     setEditingId(newService.id);
   };
@@ -468,7 +649,8 @@ export function AdminPanel({
         ...prev,
         makeoverServices: prev.makeoverServices.filter((s) => s.id !== id),
       }),
-      'Service deleted & saved'
+      'Service deleted',
+      true
     );
     if (editingId === id) setEditingId(null);
   };
@@ -767,7 +949,7 @@ export function AdminPanel({
                       disabled={uploadingId === item.id}
                       onChange={(e) =>
                         handleFileUpload(e, item.id, (dataUrl) =>
-                          updateCatalogItem(listKey, item.id, { imageUrl: dataUrl })
+                          updateCatalogItem(listKey, item.id, { imageUrl: dataUrl }, true)
                         )
                       }
                     />
@@ -775,7 +957,9 @@ export function AdminPanel({
                   {item.imageUrl && (
                     <button
                       type="button"
-                      onClick={() => updateCatalogItem(listKey, item.id, { imageUrl: undefined })}
+                      onClick={() =>
+                        updateCatalogItem(listKey, item.id, { imageUrl: undefined }, true)
+                      }
                       className="min-h-[38px] px-3 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
                     >
                       Clear Photo
@@ -861,11 +1045,156 @@ export function AdminPanel({
           ))}
         </div>
 
+        {/* Cloud Sync Bar (inside hidden Admin only) */}
+        <div className="border-b border-[#E4DFD5] bg-[#FAF6EC] px-6 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!authReady ? (
+              <span className="text-[#6B6258]">Checking cloud sync…</span>
+            ) : isCloudAdmin ? (
+              <>
+                <div className="flex items-center gap-2 text-[#12303B]">
+                  <Cloud className="h-3.5 w-3.5 text-[#8F6517]" aria-hidden="true" />
+                  <span>
+                    {cloudSyncing
+                      ? 'Syncing to all devices…'
+                      : cloudExists === false
+                        ? 'Signed in — push your local changes to sync everywhere'
+                        : `Cloud sync active (${authUser?.email})`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEmailManager((v) => !v)}
+                      className="inline-flex min-h-[28px] items-center border border-[#D4CEC2] bg-white px-2.5 font-medium text-[#141210] hover:border-[#141210] cursor-pointer whitespace-nowrap"
+                    >
+                      {showEmailManager ? 'Hide Gmail List' : `Allowed Gmail (${allowedEmails.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={handleSyncLocalNow}
+                    className={`inline-flex min-h-[30px] items-center px-3 font-medium disabled:opacity-60 cursor-pointer whitespace-nowrap ${
+                      cloudExists === false
+                        ? 'bg-[#141210] text-[#FAF9F6] hover:bg-[#2E2924]'
+                        : 'border border-[#141210] bg-white text-[#141210] hover:bg-[#141210] hover:text-white'
+                    }`}
+                  >
+                    {cloudSyncing
+                      ? 'Saving…'
+                      : cloudExists === false
+                        ? 'Add Data to Database'
+                        : 'Sync to Cloud'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={handleGoogleSignOut}
+                    className="inline-flex min-h-[28px] items-center gap-1 text-[#5E564E] hover:text-[#141210] cursor-pointer whitespace-nowrap"
+                  >
+                    <LogOut className="h-3 w-3" aria-hidden="true" />
+                    Sign Out
+                  </button>
+                </div>
+              </>
+            ) : authUser ? (
+              <>
+                <div className="flex items-center gap-2 text-[#7F1D1D]">
+                  <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {authUser.email} is not added yet — sign in as {ADMIN_EMAIL} and add this Gmail under Allowed Gmail.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleGoogleSignOut}
+                  className="inline-flex min-h-[28px] items-center gap-1 border border-[#7F1D1D]/40 bg-white px-2.5 font-medium text-[#7F1D1D] hover:bg-[#FEF2F2] cursor-pointer whitespace-nowrap"
+                >
+                  <LogOut className="h-3 w-3" aria-hidden="true" />
+                  Sign Out
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 text-[#5E564E]">
+                  <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sign in with Google to sync photos and edits to all devices</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleGoogleSignIn}
+                  className="inline-flex min-h-[30px] items-center gap-1.5 bg-[#141210] px-3 font-medium text-[#FAF9F6] hover:bg-[#2E2924] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                  {authBusy ? 'Signing in…' : 'Sign in with Google'}
+                </button>
+              </>
+            )}
+          </div>
+
+          {isOwner && showEmailManager && (
+            <div className="mt-3 space-y-2 border-t border-[#E4DFD5] pt-3">
+              <p className="text-[11px] text-[#5E564E]">
+                Add any extra Gmail addresses that should be allowed to upload photos and edit:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="email"
+                  value={newAllowedEmail}
+                  placeholder="Enter Gmail address (e.g. staff@gmail.com)"
+                  onChange={(e) => setNewAllowedEmail(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddAllowedEmail();
+                    }
+                  }}
+                  className="min-w-0 flex-1 border border-[#D4CEC2] bg-white px-3 py-1.5 text-xs focus:border-[#141210] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={emailBusy}
+                  onClick={handleAddAllowedEmail}
+                  className="inline-flex min-h-[32px] items-center gap-1 bg-[#141210] px-3 text-xs font-medium text-[#FAF9F6] hover:bg-[#2E2924] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Allow Gmail
+                </button>
+              </div>
+              {allowedEmails.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {allowedEmails.map((email) => (
+                    <span
+                      key={email}
+                      className="inline-flex items-center gap-1.5 border border-[#D4CEC2] bg-white px-2.5 py-1 text-[11px] text-[#141210]"
+                    >
+                      <span>{email}</span>
+                      <button
+                        type="button"
+                        disabled={emailBusy}
+                        onClick={() => handleRemoveAllowedEmail(email)}
+                        aria-label={`Remove ${email}`}
+                        className="text-[#7F1D1D] hover:opacity-70 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
-          {saveError && (
-            <p className="mb-4 border border-[#9A3412]/30 bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#7F1D1D]">
-              {saveError}
+          {(saveError || authError || cloudError) && (
+            <p className="mb-4 break-words border border-[#9A3412]/30 bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#7F1D1D]">
+              {saveError || authError || cloudError}
             </p>
           )}
 
@@ -916,7 +1245,7 @@ export function AdminPanel({
                                 disabled={uploadingId === album.id}
                                 onChange={(e) =>
                                   handleFileUpload(e, album.id, (dataUrl) =>
-                                    updateAlbum(album.id, { imageUrl: dataUrl })
+                                    updateAlbum(album.id, { imageUrl: dataUrl }, true)
                                   )
                                 }
                               />
@@ -1052,7 +1381,7 @@ export function AdminPanel({
                                   disabled={uploadingId === album.id}
                                   onChange={(e) =>
                                     handleFileUpload(e, album.id, (dataUrl) =>
-                                      updateAlbum(album.id, { imageUrl: dataUrl })
+                                      updateAlbum(album.id, { imageUrl: dataUrl }, true)
                                     )
                                   }
                                 />
@@ -1060,7 +1389,7 @@ export function AdminPanel({
                               {album.imageUrl && (
                                 <button
                                   type="button"
-                                  onClick={() => updateAlbum(album.id, { imageUrl: undefined })}
+                                  onClick={() => updateAlbum(album.id, { imageUrl: undefined }, true)}
                                   className="min-h-[38px] px-3 text-xs text-[#7F1D1D] hover:underline cursor-pointer"
                                 >
                                   Clear Photo
@@ -1459,6 +1788,11 @@ export function AdminPanel({
 
         {/* Bottom action bar */}
         <div className="flex flex-col gap-3 border-t border-[#E4DFD5] bg-white px-6 py-4">
+          {(saveError || authError || cloudError) && (
+            <p className="break-words border border-[#9A3412]/30 bg-[#FEF2F2] px-3 py-2 text-[11px] text-[#7F1D1D]">
+              {saveError || authError || cloudError}
+            </p>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-4">
               {confirmReset ? (
@@ -1520,16 +1854,18 @@ export function AdminPanel({
               )}
               <button
                 type="button"
+                disabled={cloudSyncing}
                 onClick={handleSave}
-                className="inline-flex min-h-[42px] items-center gap-2 bg-[#141210] px-6 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] cursor-pointer"
+                className="inline-flex min-h-[42px] items-center gap-2 bg-[#141210] px-6 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] disabled:opacity-60 cursor-pointer"
               >
-                Save Changes
+                {cloudSyncing ? 'Syncing…' : 'Save Changes'}
               </button>
             </div>
           </div>
           <p className="text-[11px] text-[#6B6258]">
-            Changes auto-save in this browser only. Use Export / Import to move edits to another
-            phone or browser.
+            {isCloudAdmin
+              ? 'Live cloud sync is active — every saved change and photo updates on all phones and computers automatically.'
+              : 'Sign in with Google above to sync changes across all phones and computers, or use Export / Import.'}
           </p>
         </div>
       </div>

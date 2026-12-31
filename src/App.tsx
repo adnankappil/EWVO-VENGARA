@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { ChevronDown, ExternalLink, Instagram } from 'lucide-react';
-import { AdminPanel } from './components/AdminPanel';
+import { AdminPanel, type SaveContentOptions, type SaveContentResult } from './components/AdminPanel';
 import { ContentOverlay } from './components/ContentOverlay';
 import { SidePanel, type SideSectionId } from './components/SidePanel';
 import {
@@ -12,10 +13,27 @@ import {
   type SiteContent,
 } from './data/boutiqueData';
 import {
+  applyMediaMap,
+  collectMediaRefs,
+  fetchAllowedAdminEmails,
+  fetchMissingMedia,
+  rebindKnownMediaRefs,
+  saveAllowedAdminEmails,
+  saveSiteConfigToCloud,
+  serializeConfigForDiff,
+  subscribeCloudConfig,
+} from './data/firebaseSync';
+import {
   loadContentFromDb,
   saveContentToDb,
   subscribeContentUpdates,
 } from './data/storage';
+import {
+  FIREBASE_CONSOLE_UPGRADE_URL,
+  auth,
+  isQuotaError,
+  isVerifiedAdminUser,
+} from './firebase';
 
 export default function App() {
   const [content, setContent] = useState<SiteContent>(() => loadSiteContent());
@@ -23,35 +41,160 @@ export default function App() {
   const [animKey, setAnimKey] = useState(0);
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudExists, setCloudExists] = useState<boolean | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudError, setCloudError] = useState('');
+  const [allowedEmails, setAllowedEmails] = useState<string[]>([]);
+  const [canEditCloud, setCanEditCloud] = useState(false);
 
   const heroTapCountRef = useRef(0);
   const heroTapTimerRef = useRef<number | null>(null);
   const hasSavedLocallyRef = useRef(false);
+  const hasCloudSnapshotRef = useRef(false);
+  const cloudConfigRef = useRef<SiteContent | null>(null);
+  const mediaMapRef = useRef<Record<string, string>>({});
+  const lastCloudJsonRef = useRef<string>('');
+  const pendingCloudTimerRef = useRef<number | null>(null);
+  const latestDraftForCloudRef = useRef<SiteContent | null>(null);
+  const authUserRef = useRef<User | null>(null);
+  const canEditCloudRef = useRef(false);
+  const cloudExistsRef = useRef<boolean | null>(null);
+  const snapshotSeqRef = useRef(0);
+  const saveChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
 
-  // Hydrate full content (including large uploaded photos) from IndexedDB on mount
+  useEffect(() => {
+    authUserRef.current = authUser;
+  }, [authUser]);
+
+  useEffect(() => {
+    canEditCloudRef.current = canEditCloud;
+  }, [canEditCloud]);
+
+  useEffect(() => {
+    cloudExistsRef.current = cloudExists;
+  }, [cloudExists]);
+
+  // Track Firebase Auth state and check whether the signed-in Gmail is owner or in allowedEmails
   useEffect(() => {
     let cancelled = false;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (cancelled) return;
+      setAuthUser(user);
+      if (!user || !user.emailVerified || !user.email) {
+        setCanEditCloud(false);
+        setAllowedEmails([]);
+        setAuthReady(true);
+        return;
+      }
+
+      if (isVerifiedAdminUser(user)) {
+        setCanEditCloud(true);
+        const list = await fetchAllowedAdminEmails();
+        if (!cancelled) setAllowedEmails(list);
+        if (!cancelled) setAuthReady(true);
+        return;
+      }
+
+      const list = await fetchAllowedAdminEmails();
+      if (cancelled) return;
+      const emailLower = user.email.toLowerCase();
+      setAllowedEmails(list);
+      setCanEditCloud(list.includes(emailLower));
+      setAuthReady(true);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  // Hydrate full content from IndexedDB first for fast initial render, then subscribe to live cloud sync
+  useEffect(() => {
+    let cancelled = false;
+
     (async () => {
       const dbContent = await loadContentFromDb();
-      if (cancelled || hasSavedLocallyRef.current) return;
+      if (cancelled || hasSavedLocallyRef.current || hasCloudSnapshotRef.current) return;
       if (dbContent) {
         setContent(dbContent);
       } else if (hasLocalStorageContent()) {
-        // Migrate existing localStorage edits into IndexedDB once
         await saveContentToDb(loadSiteContent());
       }
     })();
 
-    const unsubscribe = subscribeContentUpdates(async () => {
+    const unsubscribeLocal = subscribeContentUpdates(async () => {
+      if (hasCloudSnapshotRef.current) return;
       const latest = await loadContentFromDb();
       if (!cancelled && latest) {
         setContent(latest);
       }
     });
 
+    const unsubscribeCloud = subscribeCloudConfig(
+      async (cloudCfg) => {
+        if (cancelled) return;
+        const snapSeq = ++snapshotSeqRef.current;
+        hasCloudSnapshotRef.current = true;
+        setCloudError('');
+
+        if (!cloudCfg) {
+          cloudExistsRef.current = false;
+          setCloudExists(false);
+          return;
+        }
+
+        cloudExistsRef.current = true;
+        setCloudExists(true);
+        cloudConfigRef.current = cloudCfg;
+        lastCloudJsonRef.current = serializeConfigForDiff(cloudCfg);
+
+        const mediaIds = collectMediaRefs(cloudCfg);
+        let fetched: Record<string, string> = {};
+        try {
+          fetched = await fetchMissingMedia(mediaIds, mediaMapRef.current);
+        } catch (error) {
+          if (isQuotaError(error)) {
+            setCloudError(
+              `Daily database limit reached. Quota resets tomorrow (midnight Pacific). Upgrade: ${FIREBASE_CONSOLE_UPGRADE_URL}`
+            );
+          } else {
+            setCloudError('Could not load one or more synced photos right now.');
+          }
+        }
+        if (cancelled || snapSeq !== snapshotSeqRef.current) return;
+
+        if (Object.keys(fetched).length > 0) {
+          mediaMapRef.current = { ...mediaMapRef.current, ...fetched };
+        }
+
+        const resolved = applyMediaMap(cloudCfg, mediaMapRef.current);
+        setContent(resolved);
+        await saveContentToDb(resolved);
+        if (!saveSiteContent(resolved)) {
+          saveSiteContent(applyMediaMap(cloudCfg, {}));
+        }
+      },
+      (error) => {
+        if (cancelled) return;
+        if (isQuotaError(error)) {
+          setCloudError(
+            `Daily database limit reached. Quota resets tomorrow (midnight Pacific). Upgrade: ${FIREBASE_CONSOLE_UPGRADE_URL}`
+          );
+        } else {
+          setCloudError('Could not connect to live cloud sync. Showing saved local copy.');
+        }
+      }
+    );
+
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribeLocal();
+      unsubscribeCloud();
+      if (pendingCloudTimerRef.current) {
+        window.clearTimeout(pendingCloudTimerRef.current);
+      }
     };
   }, []);
 
@@ -74,7 +217,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === SITE_STORAGE_KEY) {
+      if (e.key === SITE_STORAGE_KEY && !hasCloudSnapshotRef.current) {
         setContent(loadSiteContent());
       }
     };
@@ -87,7 +230,36 @@ export default function App() {
     };
   }, []);
 
+  const flushPendingDebouncedSave = () => {
+    if (pendingCloudTimerRef.current) {
+      window.clearTimeout(pendingCloudTimerRef.current);
+      pendingCloudTimerRef.current = null;
+    }
+    const queued = latestDraftForCloudRef.current;
+    const currentUser = authUserRef.current;
+    if (queued && currentUser && canEditCloudRef.current) {
+      latestDraftForCloudRef.current = null;
+      void flushCloudWrite(queued, currentUser);
+    }
+  };
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingDebouncedSave();
+      }
+    };
+    const onPageHide = () => flushPendingDebouncedSave();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  });
+
   const handleCloseAdmin = () => {
+    flushPendingDebouncedSave();
     setAdminOpen(false);
     if (window.location.hash === '#admin') {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -116,15 +288,127 @@ export default function App() {
     }
   };
 
-  const handleSaveContent = async (next: SiteContent): Promise<boolean> => {
+  const flushCloudWrite = (target: SiteContent, user: User): Promise<boolean> => {
+    const run = async (): Promise<boolean> => {
+      const withRefs = rebindKnownMediaRefs(target, mediaMapRef.current);
+      const hasNewDataUrl = [
+        ...withRefs.albums,
+        ...withRefs.rentalItems,
+        ...withRefs.ornamentItems,
+        ...withRefs.khazItems,
+      ].some((item) => item.imageUrl?.startsWith('data:image/'));
+
+      const serialized = serializeConfigForDiff(withRefs);
+      if (!hasNewDataUrl && serialized === lastCloudJsonRef.current && cloudExistsRef.current === true) {
+        return true;
+      }
+
+      setCloudSyncing(true);
+      setCloudError('');
+      try {
+        const { cloudConfig, uploadedMedia } = await saveSiteConfigToCloud(
+          withRefs,
+          user.uid,
+          cloudConfigRef.current
+        );
+        if (Object.keys(uploadedMedia).length > 0) {
+          mediaMapRef.current = { ...mediaMapRef.current, ...uploadedMedia };
+        }
+        cloudConfigRef.current = cloudConfig;
+        lastCloudJsonRef.current = serializeConfigForDiff(cloudConfig);
+        cloudExistsRef.current = true;
+        setCloudExists(true);
+        return true;
+      } catch (error) {
+        if (isQuotaError(error)) {
+          setCloudError(
+            `Daily database limit reached. Quota resets tomorrow (midnight Pacific). Upgrade: ${FIREBASE_CONSOLE_UPGRADE_URL}`
+          );
+        } else {
+          const msg = error instanceof Error ? error.message : 'Cloud sync failed.';
+          setCloudError(msg);
+        }
+        return false;
+      } finally {
+        setCloudSyncing(false);
+      }
+    };
+
+    const nextChain = saveChainRef.current.then(run, run);
+    saveChainRef.current = nextChain;
+    return nextChain;
+  };
+
+  const handleSaveContent = async (
+    next: SiteContent,
+    options?: SaveContentOptions
+  ): Promise<SaveContentResult> => {
     hasSavedLocallyRef.current = true;
-    // Update live UI immediately so edits and uploaded photos appear right away
     setContent(next);
-    // Persist durably in IndexedDB (supports large photo sets)
-    const dbSaved = await saveContentToDb(next);
-    // Best-effort mirror to localStorage for fast initial paint when within 5 MB quota
+
+    // Save locally immediately so nothing is ever lost offline
+    const savedLocal = await saveContentToDb(next);
     saveSiteContent(next);
-    return dbSaved;
+
+    const activeUser = authUserRef.current;
+    if (!activeUser || !canEditCloudRef.current) {
+      return {
+        savedLocal,
+        savedCloud: false,
+        needsAuth: true,
+      };
+    }
+
+    if (pendingCloudTimerRef.current) {
+      window.clearTimeout(pendingCloudTimerRef.current);
+      pendingCloudTimerRef.current = null;
+    }
+
+    if (options?.immediate) {
+      const savedCloud = await flushCloudWrite(next, activeUser);
+      return { savedLocal, savedCloud };
+    }
+
+    // Debounce text edits to avoid excessive Firestore writes per keystroke
+    latestDraftForCloudRef.current = next;
+    pendingCloudTimerRef.current = window.setTimeout(() => {
+      const queued = latestDraftForCloudRef.current;
+      const currentUser = authUserRef.current;
+      pendingCloudTimerRef.current = null;
+      if (queued && currentUser && canEditCloudRef.current) {
+        void flushCloudWrite(queued, currentUser);
+      }
+    }, 1200);
+
+    return { savedLocal, savedCloud: true, queuedCloud: true };
+  };
+
+  const handlePushLocalToCloud = async (
+    localDraft: SiteContent,
+    userOverride?: User
+  ): Promise<boolean> => {
+    const activeUser = userOverride ?? authUserRef.current;
+    if (!activeUser) return false;
+    if (!userOverride && !canEditCloudRef.current && !isVerifiedAdminUser(activeUser)) {
+      return false;
+    }
+    if (pendingCloudTimerRef.current) {
+      window.clearTimeout(pendingCloudTimerRef.current);
+      pendingCloudTimerRef.current = null;
+    }
+    return flushCloudWrite(localDraft, activeUser);
+  };
+
+  const handleUpdateAllowedEmails = async (emails: string[]): Promise<boolean> => {
+    const activeUser = authUserRef.current;
+    if (!isVerifiedAdminUser(activeUser)) return false;
+    try {
+      const saved = await saveAllowedAdminEmails(emails, activeUser!.uid);
+      setAllowedEmails(saved);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const scrollToAboutPage = () => {
@@ -279,10 +563,19 @@ export default function App() {
         open={adminOpen}
         unlocked={adminUnlocked}
         content={content}
+        authUser={authUser}
+        authReady={authReady}
+        canEditCloud={canEditCloud}
+        allowedEmails={allowedEmails}
+        cloudExists={cloudExists}
+        cloudSyncing={cloudSyncing}
+        cloudError={cloudError}
         onUnlock={() => setAdminUnlocked(true)}
         onLock={() => setAdminUnlocked(false)}
         onClose={handleCloseAdmin}
         onSaveContent={handleSaveContent}
+        onPushLocalToCloud={handlePushLocalToCloud}
+        onUpdateAllowedEmails={handleUpdateAllowedEmails}
       />
     </div>
   );

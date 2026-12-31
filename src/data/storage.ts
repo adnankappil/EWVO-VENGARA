@@ -1,8 +1,9 @@
 import { normalizeSiteContent, saveSiteContent, type SiteContent } from './boutiqueData';
 
 const DB_NAME = 'ewvo_vengara_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'site';
+const MEDIA_STORE_NAME = 'media';
 const CONTENT_KEY = 'content';
 const CHANNEL_NAME = 'ewvo_vengara_sync';
 
@@ -18,6 +19,9 @@ function openDb(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(MEDIA_STORE_NAME)) {
+        db.createObjectStore(MEDIA_STORE_NAME);
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -55,11 +59,7 @@ export async function saveContentToDb(content: SiteContent): Promise<boolean> {
     const ok = await new Promise<boolean>((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.put(content, CONTENT_KEY);
-      req.onsuccess = () => {
-        // Wait for transaction completion to guarantee durability
-      };
-      req.onerror = () => resolve(false);
+      store.put(content, CONTENT_KEY);
       tx.oncomplete = () => {
         db.close();
         resolve(true);
@@ -83,6 +83,75 @@ export async function saveContentToDb(content: SiteContent): Promise<boolean> {
   }
 
   return saveSiteContent(content);
+}
+
+export async function getCachedMedia(mediaId: string): Promise<string | null> {
+  try {
+    const db = await openDb();
+    return await new Promise<string | null>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+      const store = tx.objectStore(MEDIA_STORE_NAME);
+      const req = store.get(mediaId);
+      req.onsuccess = () => {
+        resolve(typeof req.result === 'string' ? req.result : null);
+      };
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function setCachedMedia(mediaId: string, dataUrl: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE_NAME);
+      store.put(dataUrl, mediaId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore local cache write failures
+  }
+}
+
+export async function removeCachedMedia(mediaId: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE_NAME);
+      store.delete(mediaId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore local cache delete failures
+  }
 }
 
 export function broadcastContentUpdate(): void {
