@@ -8,7 +8,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
-import { normalizeSiteContent, type SiteContent } from './boutiqueData';
+import { normalizeSiteContent, sanitizeHeroVideoUrl, type SiteContent } from './boutiqueData';
 import { getCachedMedia, removeCachedMedia, setCachedMedia } from './storage';
 
 export const MEDIA_REF_PREFIX = 'media:';
@@ -239,7 +239,9 @@ export function buildCloudSiteConfigPayload(config: SiteContent, uid: string) {
     note: clampStr(svc.note, 300),
   });
 
-  return {
+  const heroVideoUrl = sanitizeHeroVideoUrl(config.heroVideoUrl);
+
+  const payload: Record<string, unknown> = {
     brandTitle: clampStr(config.brandTitle, 80, 'EWVO') || 'EWVO',
     brandSubtitle: clampStr(config.brandSubtitle, 120),
     aboutUs: {
@@ -276,6 +278,10 @@ export function buildCloudSiteConfigPayload(config: SiteContent, uid: string) {
     updatedAt: serverTimestamp(),
     updatedBy: uid,
   };
+  if (heroVideoUrl) {
+    payload.heroVideoUrl = heroVideoUrl;
+  }
+  return payload;
 }
 
 /**
@@ -353,6 +359,7 @@ export function serializeConfigForDiff(config: SiteContent): string {
   return JSON.stringify({
     brandTitle: config.brandTitle,
     brandSubtitle: config.brandSubtitle,
+    heroVideoUrl: sanitizeHeroVideoUrl(config.heroVideoUrl) ?? '',
     aboutUs: config.aboutUs,
     sections: config.sections,
     albums: config.albums,

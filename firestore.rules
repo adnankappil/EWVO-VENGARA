@@ -112,12 +112,28 @@ service cloud.firestore {
           'makeoverServices', 'updatedAt', 'updatedBy'
         ]) &&
         data.keys().hasOnly([
-          'brandTitle', 'brandSubtitle', 'aboutUs', 'sections',
+          'brandTitle', 'brandSubtitle', 'heroVideoUrl', 'aboutUs', 'sections',
           'albums', 'rentalItems', 'ornamentItems', 'khazItems',
           'makeoverServices', 'updatedAt', 'updatedBy'
         ]) &&
         data.brandTitle is string && data.brandTitle.size() >= 1 && data.brandTitle.size() <= 80 &&
         data.brandSubtitle is string && data.brandSubtitle.size() <= 120 &&
+        (
+          !('heroVideoUrl' in data) ||
+          (
+            data.heroVideoUrl is string &&
+            data.heroVideoUrl.size() <= 500 &&
+            (
+              data.heroVideoUrl.size() == 0 ||
+              (
+                data.heroVideoUrl.size() >= 1 &&
+                data.heroVideoUrl[0:1] == '/' &&
+                !(data.heroVideoUrl.size() >= 2 && data.heroVideoUrl[0:2] == '//')
+              ) ||
+              (data.heroVideoUrl.size() >= 8 && data.heroVideoUrl[0:8] == 'https://')
+            )
+          )
+        ) &&
         isValidAboutUs(data.aboutUs) &&
         isValidSections(data.sections) &&
         isValidBoundedMapList(data.albums, 100) &&
@@ -158,7 +174,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(docId) && docId == 'config' &&
         isValidSiteConfig(incoming()) && isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'brandTitle', 'brandSubtitle', 'aboutUs', 'sections',
+          'brandTitle', 'brandSubtitle', 'heroVideoUrl', 'aboutUs', 'sections',
           'albums', 'rentalItems', 'ornamentItems', 'khazItems',
           'makeoverServices', 'updatedAt', 'updatedBy'
         ]);

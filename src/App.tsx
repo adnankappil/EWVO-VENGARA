@@ -5,10 +5,12 @@ import { AdminPanel, type SaveContentOptions, type SaveContentResult } from './c
 import { ContentOverlay } from './components/ContentOverlay';
 import { SidePanel, type SideSectionId } from './components/SidePanel';
 import {
-  SHOP_PHOTO_URL,
+  HERO_VIDEO_POSTER_URL,
+  HERO_VIDEO_URL,
   SITE_STORAGE_KEY,
   hasLocalStorageContent,
   loadSiteContent,
+  sanitizeHeroVideoUrl,
   saveSiteContent,
   type SiteContent,
 } from './data/boutiqueData';
@@ -48,6 +50,9 @@ export default function App() {
   const [cloudError, setCloudError] = useState('');
   const [allowedEmails, setAllowedEmails] = useState<string[]>([]);
   const [canEditCloud, setCanEditCloud] = useState(false);
+  const [heroVideoError, setHeroVideoError] = useState(false);
+
+  const safeHeroVideoUrl = sanitizeHeroVideoUrl(content.heroVideoUrl) ?? HERO_VIDEO_URL;
 
   const heroTapCountRef = useRef(0);
   const heroTapTimerRef = useRef<number | null>(null);
@@ -75,6 +80,10 @@ export default function App() {
   useEffect(() => {
     cloudExistsRef.current = cloudExists;
   }, [cloudExists]);
+
+  useEffect(() => {
+    setHeroVideoError(false);
+  }, [safeHeroVideoUrl]);
 
   // Track Firebase Auth state and check whether the signed-in Gmail is owner or in allowedEmails
   useEffect(() => {
@@ -417,13 +426,30 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen w-full bg-[#F1F4F7]">
-      {/* Fixed shop photo background behind the opening page */}
+      {/* Fallback poster frame extracted from the background video (old shop photo removed from hero) */}
       <img
-        src={SHOP_PHOTO_URL}
-        alt="EWVO Vengara Premium Bridal Rentals storefront"
-        referrerPolicy="no-referrer"
-        className="fixed inset-0 h-screen w-full object-cover object-[center_36%]"
+        src={HERO_VIDEO_POSTER_URL}
+        alt="EWVO Vengara Premium Bridal Rentals showroom"
+        className="fixed inset-0 h-screen w-full bg-[#141210] object-cover object-center"
       />
+
+      {/* Muted, looping showroom background video */}
+      {!heroVideoError && (
+        <video
+          key={safeHeroVideoUrl}
+          src={safeHeroVideoUrl}
+          poster={HERO_VIDEO_POSTER_URL}
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+          aria-hidden="true"
+          onError={() => setHeroVideoError(true)}
+          onCanPlay={() => setHeroVideoError(false)}
+          className="fixed inset-0 h-screen w-full object-cover object-center"
+        />
+      )}
 
       {/* Soft dark scrim so gold EWVO & swinging subtitle stay luminous and crisp */}
       <div

@@ -20,6 +20,7 @@ import {
   DEFAULT_SITE_CONTENT,
   VISUAL_PRESET_OPTIONS,
   normalizeSiteContent,
+  sanitizeHeroVideoUrl,
   type AlbumItem,
   type MakeoverPackage,
   type SimpleCatalogItem,
@@ -228,6 +229,7 @@ export function AdminPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<{ id: string; message: string } | null>(null);
+  const [videoPreviewError, setVideoPreviewError] = useState(false);
   const wasOpenRef = useRef(false);
   const draftRef = useRef<SiteContent>(content);
   const hasLocalEditRef = useRef(false);
@@ -255,6 +257,10 @@ export function AdminPanel({
     }
     wasOpenRef.current = open;
   }, [open, content]);
+
+  useEffect(() => {
+    setVideoPreviewError(false);
+  }, [draft.heroVideoUrl]);
 
   const showNotice = (msg: string) => {
     setSaveNotice(msg);
@@ -998,10 +1004,10 @@ export function AdminPanel({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top bar */}
-        <div className="flex items-center justify-between border-b border-[#E4DFD5] bg-[#141210] px-6 py-4 text-[#FAF9F6]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#E4DFD5] bg-[#141210] px-4 py-3 text-[#FAF9F6] sm:px-6">
           <div className="flex items-center gap-2.5">
             <Unlock className="h-4 w-4 text-[#E3B95B]" aria-hidden="true" />
-            <h2 className="font-serif text-2xl font-medium">Admin Panel</h2>
+            <h2 className="font-serif text-xl font-medium sm:text-2xl">Admin Panel</h2>
           </div>
 
           <div className="flex items-center gap-3">
@@ -1025,7 +1031,7 @@ export function AdminPanel({
         </div>
 
         {/* Scrollable Tabs */}
-        <div className="flex overflow-x-auto border-b border-[#E4DFD5] bg-[#F2F0EC] px-4">
+        <div className="flex shrink-0 overflow-x-auto border-b border-[#E4DFD5] bg-[#F2F0EC] px-2 sm:px-4">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -1034,7 +1040,7 @@ export function AdminPanel({
                 setTab(t.id);
                 setEditingId(null);
               }}
-              className={`min-h-[46px] shrink-0 whitespace-nowrap px-4 text-xs font-medium tracking-wider uppercase transition-colors cursor-pointer ${
+              className={`min-h-[44px] shrink-0 whitespace-nowrap px-3.5 text-xs font-medium tracking-wider uppercase transition-colors cursor-pointer sm:px-4 ${
                 tab === t.id
                   ? 'border-b-2 border-[#141210] bg-[#FAF9F6] text-[#141210]'
                   : 'text-[#5E564E] hover:text-[#141210]'
@@ -1045,11 +1051,13 @@ export function AdminPanel({
           ))}
         </div>
 
-        {/* Cloud Sync Bar (inside hidden Admin only) */}
-        <div className="border-b border-[#E4DFD5] bg-[#FAF6EC] px-6 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {!authReady ? (
-              <span className="text-[#6B6258]">Checking cloud sync…</span>
+        {/* Scrollable Body (includes Cloud Sync bar + content + backup utilities so phones have full viewing height) */}
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+          {/* Cloud Sync Bar (inside hidden Admin only) */}
+          <div className="mb-5 border border-[#E4DFD5] bg-[#FAF6EC] px-3.5 py-2.5 text-xs sm:px-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {!authReady ? (
+                <span className="text-[#6B6258]">Checking cloud sync…</span>
             ) : isCloudAdmin ? (
               <>
                 <div className="flex items-center gap-2 text-[#12303B]">
@@ -1188,12 +1196,10 @@ export function AdminPanel({
               )}
             </div>
           )}
-        </div>
+          </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-6">
           {(saveError || authError || cloudError) && (
-            <p className="mb-4 break-words border border-[#9A3412]/30 bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#7F1D1D]">
+            <p className="mb-4 break-words border border-[#9A3412]/30 bg-[#FEF2F2] px-3.5 py-2 text-xs text-[#7F1D1D]">
               {saveError || authError || cloudError}
             </p>
           )}
@@ -1622,6 +1628,75 @@ export function AdminPanel({
                 </div>
               </fieldset>
 
+              <fieldset className="space-y-3 border-b border-[#E4DFD5] pb-6">
+                <legend className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
+                  Opening Screen Background Video
+                </legend>
+                <p className="text-xs leading-relaxed text-[#5E564E]">
+                  Your muted EWVO showroom video plays by default on all phones and computers. Paste
+                  a custom direct <span className="font-medium">.mp4</span> or{' '}
+                  <span className="font-medium">.webm</span> HTTPS link below if you ever want to
+                  replace it.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="url"
+                    value={draft.heroVideoUrl ?? ''}
+                    placeholder="Leave empty for default EWVO video"
+                    onChange={(e) =>
+                      commitDraft((prev) => ({
+                        ...prev,
+                        heroVideoUrl: e.target.value,
+                      }))
+                    }
+                    className="min-w-0 flex-1 border border-[#D4CEC2] bg-white px-3 py-2 text-sm focus:border-[#141210] focus:outline-none"
+                  />
+                  {draft.heroVideoUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitDraft(
+                          (prev) => ({ ...prev, heroVideoUrl: undefined }),
+                          'Restored default video',
+                          true
+                        )
+                      }
+                      className="min-h-[38px] border border-[#D4CEC2] bg-white px-3 text-xs font-medium text-[#7F1D1D] hover:border-[#7F1D1D] cursor-pointer whitespace-nowrap"
+                    >
+                      Use Default Video
+                    </button>
+                  )}
+                </div>
+                {draft.heroVideoUrl?.trim() && !sanitizeHeroVideoUrl(draft.heroVideoUrl) && (
+                  <p className="text-[11px] text-[#7F1D1D]">
+                    Please use a direct HTTPS link (starting with https://) or a site path (starting
+                    with /).
+                  </p>
+                )}
+                {sanitizeHeroVideoUrl(draft.heroVideoUrl) && !videoPreviewError && (
+                  <div className="overflow-hidden border border-[#E4DFD5] bg-[#141210]">
+                    <video
+                      key={sanitizeHeroVideoUrl(draft.heroVideoUrl)}
+                      src={sanitizeHeroVideoUrl(draft.heroVideoUrl)}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      preload="metadata"
+                      onError={() => setVideoPreviewError(true)}
+                      className="h-36 w-full object-cover"
+                    />
+                  </div>
+                )}
+                {sanitizeHeroVideoUrl(draft.heroVideoUrl) && videoPreviewError && (
+                  <p className="text-[11px] text-[#7F1D1D]">
+                    Could not preview that video link. Make sure it is a direct .mp4 or .webm file
+                    (not a YouTube or Instagram page link). The default EWVO video will stay visible
+                    as a fallback.
+                  </p>
+                )}
+              </fieldset>
+
               <fieldset className="space-y-4">
                 <legend className="text-xs font-medium tracking-[0.14em] uppercase text-[#8F6517]">
                   About Us, Time, Place & Location
@@ -1784,16 +1859,8 @@ export function AdminPanel({
               </fieldset>
             </div>
           )}
-        </div>
-
-        {/* Bottom action bar */}
-        <div className="flex flex-col gap-3 border-t border-[#E4DFD5] bg-white px-6 py-4">
-          {(saveError || authError || cloudError) && (
-            <p className="break-words border border-[#9A3412]/30 bg-[#FEF2F2] px-3 py-2 text-[11px] text-[#7F1D1D]">
-              {saveError || authError || cloudError}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Utilities tucked at bottom of scrollable content to keep mobile editing spacious */}
+          <div className="mt-8 space-y-2 border-t border-[#E4DFD5] pt-5">
             <div className="flex flex-wrap items-center gap-4">
               {confirmReset ? (
                 <div className="flex items-center gap-2 text-xs">
@@ -1844,29 +1911,43 @@ export function AdminPanel({
                 />
               </label>
             </div>
+            <p className="text-[11px] text-[#6B6258]">
+              {isCloudAdmin
+                ? 'Live cloud sync is active — every saved change and photo updates on all phones and computers automatically.'
+                : 'Sign in with Google above to sync changes across all phones and computers, or use Export / Import.'}
+            </p>
+          </div>
+        </div>
 
-            <div className="flex items-center gap-3">
-              {saveNotice && (
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8F6517]">
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  {saveNotice}
+        {/* Slim sticky bottom action bar */}
+        <div className="shrink-0 border-t border-[#E4DFD5] bg-white px-4 py-3 sm:px-6">
+          {(saveError || authError || cloudError) && (
+            <p className="mb-2 break-words border border-[#9A3412]/30 bg-[#FEF2F2] px-3 py-1.5 text-[11px] text-[#7F1D1D]">
+              {saveError || authError || cloudError}
+            </p>
+          )}
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 text-xs">
+              {saveNotice ? (
+                <span className="inline-flex items-center gap-1 font-medium text-[#8F6517]">
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{saveNotice}</span>
+                </span>
+              ) : (
+                <span className="truncate text-[#6B6258]">
+                  {isCloudAdmin ? 'Cloud sync ready' : 'Local device only'}
                 </span>
               )}
-              <button
-                type="button"
-                disabled={cloudSyncing}
-                onClick={handleSave}
-                className="inline-flex min-h-[42px] items-center gap-2 bg-[#141210] px-6 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] disabled:opacity-60 cursor-pointer"
-              >
-                {cloudSyncing ? 'Syncing…' : 'Save Changes'}
-              </button>
             </div>
+            <button
+              type="button"
+              disabled={cloudSyncing}
+              onClick={handleSave}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-2 bg-[#141210] px-5 text-xs font-medium tracking-wider uppercase text-[#FAF9F6] transition-colors hover:bg-[#2E2924] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              {cloudSyncing ? 'Syncing…' : 'Save Changes'}
+            </button>
           </div>
-          <p className="text-[11px] text-[#6B6258]">
-            {isCloudAdmin
-              ? 'Live cloud sync is active — every saved change and photo updates on all phones and computers automatically.'
-              : 'Sign in with Google above to sync changes across all phones and computers, or use Export / Import.'}
-          </p>
         </div>
       </div>
     </div>

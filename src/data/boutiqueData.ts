@@ -1,4 +1,6 @@
 export const SHOP_PHOTO_URL = '/assets/aistudio/image_0b1cd265.png';
+export const HERO_VIDEO_URL = '/assets/ewvo-hero-bg.mp4';
+export const HERO_VIDEO_POSTER_URL = '/assets/ewvo-hero-poster.jpg';
 export const ADMIN_PASSCODE = '2100';
 export const SITE_STORAGE_KEY = 'ewvo_vengara_site_content_v2';
 
@@ -64,6 +66,8 @@ export interface SectionAboutCopy {
 export interface SiteContent {
   brandTitle: string;
   brandSubtitle: string;
+  /** Optional direct HTTPS or single-slash relative URL for opening screen background video */
+  heroVideoUrl?: string;
   aboutUs: {
     heading: string;
     story: string;
@@ -499,11 +503,22 @@ export const VISUAL_PRESET_OPTIONS: { value: VisualVariant; label: string }[] = 
   { value: 'plate-khaz-zardozi', label: 'Khaz Zardozi Plate' },
 ];
 
+export function sanitizeHeroVideoUrl(url?: string): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  if (trimmed.startsWith('https://')) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  return undefined;
+}
+
 export function normalizeSiteContent(parsed: Partial<SiteContent> | null | undefined): SiteContent {
   if (!parsed || typeof parsed !== 'object') return DEFAULT_SITE_CONTENT;
+  const safeVideo = sanitizeHeroVideoUrl(parsed.heroVideoUrl);
   return {
     ...DEFAULT_SITE_CONTENT,
     ...parsed,
+    heroVideoUrl: safeVideo,
     aboutUs: {
       ...DEFAULT_SITE_CONTENT.aboutUs,
       ...(parsed.aboutUs ?? {}),
